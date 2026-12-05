@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-06
+
+Nested AuthZEN objects reach Cedar as records (breaking).
+
 ### Changed
 
 - **Breaking: a nested object in AuthZEN `context` or in subject / resource `properties` reaches Cedar as a record** (#274). It used to arrive as its JSON text, so `context.principal.id` was an error and a policy could only match the object with `like`. Policies that matched that text must read the attributes instead.
@@ -1076,7 +1080,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/dyokto/omega/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/dyokto/omega/compare/v0.15.2...v0.16.0
 [0.15.2]: https://github.com/kanywst/omega/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/kanywst/omega/compare/v0.15.0...v0.15.1
