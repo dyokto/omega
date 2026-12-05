@@ -8,9 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
+	"github.com/dyokto/omega/internal/server/identity"
 	"github.com/dyokto/omega/internal/server/metrics"
+	"github.com/dyokto/omega/internal/server/oidc"
 	"github.com/dyokto/omega/internal/server/policy"
 	"github.com/dyokto/omega/internal/server/storage"
 )
@@ -21,6 +25,7 @@ import (
 const (
 	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange" // #nosec G101 -- RFC 8693 grant-type URN
 	tokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"            // #nosec G101 -- RFC 8693 token-type URN
+	tokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"   // #nosec G101 -- RFC 8693 §3 token-type URN
 )
 
 // TokenExchangeRequest is the JSON shape of POST /v1/token/exchange.
@@ -42,9 +47,10 @@ type TokenExchangeRequest struct {
 // TokenExchangeResponse keeps the RFC 8693 token-response fields
 // (`access_token`, `issued_token_type`, `token_type`, `expires_in`,
 // `scope`) and adds SPIFFE-specific metadata so callers don't have to
-// re-parse the JWT to learn its sub / aud / kid. `delegation_chain`
-// is the flattened root → leaf list of subjects, derived from the
-// token's nested `act` claim.
+// re-parse the JWT. `spiffe_id` is the token's `sub`, the principal;
+// `client_id` is the actor the token was issued to. `delegation_chain`
+// is the flattened root → leaf list: the principal, then every actor
+// in the order they joined.
 type TokenExchangeResponse struct {
 	AccessToken     string   `json:"access_token"`
 	IssuedTokenType string   `json:"issued_token_type"`
@@ -52,17 +58,19 @@ type TokenExchangeResponse struct {
 	ExpiresIn       int      `json:"expires_in"`
 	Scope           string   `json:"scope,omitempty"`
 	SPIFFEID        string   `json:"spiffe_id"`
+	ClientID        string   `json:"client_id"`
 	Audience        []string `json:"audience"`
 	DelegationChain []string `json:"delegation_chain"`
 	KeyID           string   `json:"kid"`
 }
 
-// tokenExchange implements POST /v1/token/exchange. Both subject and
-// actor tokens are JWT-SVIDs we issued ourselves. The output token's
-// nested `act` claim follows RFC 8693 §4.1: `sub` is the actor that
-// is now authorised, `act` carries the principal claims object copied
-// verbatim from the subject token (so multi-hop chains preserve
-// every prior `act` nesting).
+// tokenExchange implements POST /v1/token/exchange (ADR 0024). The
+// subject token is a JWT-SVID or a delegated access token we issued;
+// the actor token is a JWT-SVID we issued. The output is an RFC 9068
+// access token (typ at+jwt) with RFC 8693 §4.1 semantics: `sub` is the
+// principal, `act.sub` is the actor now authorised to act for it, and
+// any `act` of a delegated subject token is nested inside as the prior
+// actors. `client_id` (RFC 9068 §2.2, RFC 8693 §4.3) is the actor.
 func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	var req TokenExchangeRequest
 	if !decodeJSONBody(w, r, &req) {
@@ -72,8 +80,8 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("grant_type must be %q", grantTypeTokenExchange))
 		return
 	}
-	if req.SubjectToken == "" || req.SubjectTokenType != tokenTypeJWT {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("subject_token (type=%q) is required", tokenTypeJWT))
+	if req.SubjectToken == "" || (req.SubjectTokenType != tokenTypeJWT && req.SubjectTokenType != tokenTypeAccessToken) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("subject_token (type=%q or %q) is required", tokenTypeJWT, tokenTypeAccessToken))
 		return
 	}
 	if req.ActorToken == "" || req.ActorTokenType != tokenTypeJWT {
@@ -89,7 +97,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subjectID, subjectClaims, err := s.ca.ParseJWTSVIDClaims(req.SubjectToken)
+	subjectID, subjectClaims, subjectDelegated, err := s.parseSubjectToken(req.SubjectToken)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("subject_token: %w", err))
 		return
@@ -135,19 +143,16 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build the new act claim: `sub` = subject token's sub, then copy
-	// the subject token's own `act` (if any) so prior chain segments
-	// stay nested. RFC 8693 §4.1 says act is "the party that is
-	// delegating authority" - for u-alice → claude-code → sub-agent
-	// the new token has sub=sub-agent, act={sub:claude-code,
-	// act:{sub:u-alice}}.
-	newAct := map[string]any{"sub": subjectID.String()}
-	if priorAct, ok := subjectClaims["act"].(map[string]any); ok {
+	// RFC 8693 §4.1: the outermost act is the current actor; the actors
+	// before it nest inside. Only a delegated subject token carries
+	// prior actors. A JWT-SVID's own act (the OIDC IdP that vouched for
+	// a person, see oidc.go) is not a delegation and is not copied.
+	newAct := map[string]any{"sub": actorID.String()}
+	if priorAct, ok := subjectClaims["act"].(map[string]any); ok && subjectDelegated {
 		newAct["act"] = priorAct
 	}
 
-	chain := flattenActChain(newAct) // root → leaf
-	chain = append(chain, requestedID.String())
+	chain := append([]string{subjectID.String()}, flattenActChain(newAct)...) // root → leaf
 
 	// AuthZEN gate. Off by default so existing callers who have not yet
 	// authored token-exchange policies keep the baseline `requested ==
@@ -222,18 +227,33 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	extra := map[string]any{"act": newAct}
+	extra := map[string]any{"act": newAct, "client_id": actorID.String()}
 	if req.Scope != "" {
 		extra["scope"] = req.Scope
 	}
 	// The output belongs to the actor, so it keeps the actor's binding.
-	// When the actor is the subject's own principal it keeps the
+	// When the actor already holds the subject token (the principal of a
+	// JWT-SVID, or the client_id of a delegated token) it keeps the
 	// subject's, so a key holder cannot unbind a token by exchanging it
-	// with itself.
+	// with itself. An unbound output is bound to the key of a DPoP
+	// proof sent with the request (RFC 9449 §5), as the ID-JAG grant
+	// does.
 	tokenType := "Bearer"
 	cnf, hasCnf := actorClaims["cnf"]
-	if !hasCnf && actorID.String() == subjectID.String() {
+	holder := subjectID.String()
+	if subjectDelegated {
+		holder, _ = subjectClaims["client_id"].(string)
+	}
+	if !hasCnf && actorID.String() == holder {
 		cnf, hasCnf = subjectClaims["cnf"]
+	}
+	if !hasCnf && len(r.Header.Values("DPoP")) > 0 {
+		jkt, err := proof()
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("DPoP proof: %w", err))
+			return
+		}
+		cnf, hasCnf = map[string]any{"jkt": jkt}, true
 	}
 	if hasCnf {
 		extra["cnf"] = cnf
@@ -242,7 +262,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	svid, err := s.ca.IssueJWTSVID(requestedID, req.Audience, ttl, extra)
+	svid, err := s.ca.IssueAccessToken(subjectID, req.Audience, ttl, extra)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -272,21 +292,35 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, TokenExchangeResponse{
 		AccessToken:     svid.Token,
-		IssuedTokenType: tokenTypeJWT,
+		IssuedTokenType: tokenTypeAccessToken,
 		TokenType:       tokenType,
 		ExpiresIn:       int(ttl / time.Second),
 		Scope:           req.Scope,
 		SPIFFEID:        svid.SPIFFEID,
+		ClientID:        actorID.String(),
 		Audience:        svid.Audience,
 		DelegationChain: chain,
 		KeyID:           svid.KeyID,
 	})
 }
 
-// flattenActChain walks an RFC 8693 nested `act` object outward-in
-// (innermost = root principal, outermost = most recent actor) and
-// returns subjects in root → leaf order. Tokens that lack an act
-// claim (a fresh subject token) yield a single-element slice.
+// parseSubjectToken verifies a subject token: a delegated access token
+// (typ at+jwt) Omega issued, or else a JWT-SVID. delegated reports
+// which, since only a delegated token's act names prior actors.
+func (s *Server) parseSubjectToken(token string) (id spiffeid.ID, claims map[string]any, delegated bool, err error) {
+	if parsed, perr := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256}); perr == nil && len(parsed.Headers) > 0 {
+		if typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string); oidc.TypMatches(typ, identity.AccessTokenType) {
+			id, claims, err = s.ca.ParseAccessTokenClaims(token)
+			return id, claims, true, err
+		}
+	}
+	id, claims, err = s.ca.ParseJWTSVIDClaims(token)
+	return id, claims, false, err
+}
+
+// flattenActChain walks an RFC 8693 nested `act` object outside-in
+// (outermost = current actor, innermost = first actor) and returns the
+// actors in the order they joined: first actor first, current last.
 func flattenActChain(act map[string]any) []string {
 	var stack []string
 	for cur := act; cur != nil; {
@@ -297,7 +331,7 @@ func flattenActChain(act map[string]any) []string {
 		next, _ := cur["act"].(map[string]any)
 		cur = next
 	}
-	// stack is leaf → root because of the act-nesting direction.
+	// stack is current → first because of the act-nesting direction.
 	for i, j := 0, len(stack)-1; i < j; i, j = i+1, j-1 {
 		stack[i], stack[j] = stack[j], stack[i]
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -18,7 +19,40 @@ import (
 const (
 	defaultJWTTTL = 5 * time.Minute
 	maxJWTTTL     = 24 * time.Hour
+
+	jwtSVIDType = "JWT"
+	// AccessTokenType is the JOSE typ of the delegated tokens Omega
+	// issues (RFC 9068 §2.1).
+	AccessTokenType = "at+jwt"
 )
+
+// typOf returns the JOSE typ header of a parsed token, "" when absent.
+func typOf(parsed *jwt.JSONWebToken) string {
+	if len(parsed.Headers) == 0 {
+		return ""
+	}
+	typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string)
+	return typ
+}
+
+// CheckJWTSVIDType enforces the SPIFFE JWT-SVID spec §3.1: `typ`, when
+// present, is JWT or JOSE. This is what keeps a delegated access token
+// (`at+jwt`, whose `sub` is the principal, not the presenter) from being
+// accepted as a JWT-SVID for that principal.
+func CheckJWTSVIDType(parsed *jwt.JSONWebToken) error {
+	switch typ := typOf(parsed); typ {
+	case "", "JWT", "JOSE":
+		return nil
+	default:
+		return fmt.Errorf("jwt typ %q is not a JWT-SVID", typ)
+	}
+}
+
+// isAccessTokenType reports whether typ names an RFC 9068 access token
+// (§4: "at+jwt", or the full media type "application/at+jwt").
+func isAccessTokenType(typ string) bool {
+	return strings.EqualFold(typ, AccessTokenType) || strings.EqualFold(typ, "application/"+AccessTokenType)
+}
 
 // JWTSVID is a signed SPIFFE JWT-SVID with metadata useful for callers.
 type JWTSVID struct {
@@ -34,6 +68,29 @@ type JWTSVID struct {
 // ttl is clamped to [1m, 24h]; zero means defaultJWTTTL. The audience
 // list must contain at least one entry per the SPIFFE JWT-SVID spec.
 func (a *localAuthority) IssueJWTSVID(id spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any) (*JWTSVID, error) {
+	// Setting `iss` is opt-in: SPIFFE JWT-SVID does not mandate it,
+	// and external OIDC RPs (AWS IAM OIDC trust, GCP WIF, K8s SA
+	// issuer trust) require an `iss` whose value matches the configured
+	// OIDC issuer URL. Operators set Issuer in identity.Config when
+	// they want OIDC-compatible tokens.
+	return a.signJWT(id, audience, ttl, extraClaims, jwtSVIDType, a.issuerURL)
+}
+
+// IssueAccessToken signs an RFC 9068 JWT access token whose `sub` is
+// id. Omega issues delegated tokens this way (ADR 0024): the JOSE
+// `typ` is `at+jwt`, so no JWT-SVID validator accepts the token as an
+// SVID for id, and `iss` is always set, to the issuer URL or, without
+// one, to the trust domain's SPIFFE ID. ttl and audience follow
+// IssueJWTSVID.
+func (a *localAuthority) IssueAccessToken(id spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any) (*JWTSVID, error) {
+	iss := a.issuerURL
+	if iss == "" {
+		iss = a.trustDomain.IDString()
+	}
+	return a.signJWT(id, audience, ttl, extraClaims, AccessTokenType, iss)
+}
+
+func (a *localAuthority) signJWT(id spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any, typ, iss string) (*JWTSVID, error) {
 	if id.IsZero() {
 		return nil, errors.New("spiffe id is empty")
 	}
@@ -68,7 +125,7 @@ func (a *localAuthority) IssueJWTSVID(id spiffeid.ID, audience []string, ttl tim
 	}
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.ES256, Key: key},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid),
+		(&jose.SignerOptions{}).WithType(jose.ContentType(typ)).WithHeader("kid", kid),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("jwt signer: %w", err)
@@ -78,18 +135,11 @@ func (a *localAuthority) IssueJWTSVID(id spiffeid.ID, audience []string, ttl tim
 	exp := now.Add(ttl)
 	claims := jwt.Claims{
 		Subject:  id.String(),
+		Issuer:   iss,
 		Audience: jwt.Audience(audience),
 		IssuedAt: jwt.NewNumericDate(now),
 		Expiry:   jwt.NewNumericDate(exp),
 		ID:       fmt.Sprintf("%d", now.UnixNano()),
-	}
-	// Setting `iss` is opt-in: SPIFFE JWT-SVID does not mandate it,
-	// and external OIDC RPs (AWS IAM OIDC trust, GCP WIF, K8s SA
-	// issuer trust) require an `iss` whose value matches the configured
-	// OIDC issuer URL. Operators set Issuer in identity.Config when
-	// they want OIDC-compatible tokens.
-	if iss := a.issuerURL; iss != "" {
-		claims.Issuer = iss
 	}
 
 	builder := jwt.Signed(signer).Claims(claims)
@@ -183,6 +233,9 @@ func (a *localAuthority) ValidateJWTSVID(token string, audience string) (spiffei
 	if err != nil {
 		return spiffeid.ID{}, fmt.Errorf("parse jwt: %w", err)
 	}
+	if err := CheckJWTSVIDType(parsed); err != nil {
+		return spiffeid.ID{}, err
+	}
 	pub, err := a.verificationKey(parsed)
 	if err != nil {
 		return spiffeid.ID{}, err
@@ -214,11 +267,31 @@ func (a *localAuthority) ValidateJWTSVID(token string, audience string) (spiffei
 // self-presented identity assertions whose original audience is
 // irrelevant to the exchange itself. exp / nbf / iat are still
 // enforced via go-jose's default validation (Time = now, with a 30s
-// leeway to match ValidateJWTSVID).
+// leeway to match ValidateJWTSVID). A delegated access token (`at+jwt`)
+// is refused: it is not an SVID for its `sub`.
 func (a *localAuthority) ParseJWTSVIDClaims(token string) (spiffeid.ID, map[string]any, error) {
+	return a.parseClaims(token, CheckJWTSVIDType)
+}
+
+// ParseAccessTokenClaims is ParseJWTSVIDClaims for the delegated access
+// tokens Omega issues (IssueAccessToken): it accepts only JOSE typ
+// `at+jwt` and returns the principal in `sub` with the raw claims.
+func (a *localAuthority) ParseAccessTokenClaims(token string) (spiffeid.ID, map[string]any, error) {
+	return a.parseClaims(token, func(parsed *jwt.JSONWebToken) error {
+		if typ := typOf(parsed); !isAccessTokenType(typ) {
+			return fmt.Errorf("jwt typ %q is not %q", typ, AccessTokenType)
+		}
+		return nil
+	})
+}
+
+func (a *localAuthority) parseClaims(token string, checkType func(*jwt.JSONWebToken) error) (spiffeid.ID, map[string]any, error) {
 	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
 		return spiffeid.ID{}, nil, fmt.Errorf("parse jwt: %w", err)
+	}
+	if err := checkType(parsed); err != nil {
+		return spiffeid.ID{}, nil, err
 	}
 	pub, err := a.verificationKey(parsed)
 	if err != nil {

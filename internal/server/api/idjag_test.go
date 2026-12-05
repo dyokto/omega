@@ -249,7 +249,7 @@ func TestIDJAGGrantIssuesDelegatedSVID(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q", got)
 	}
-	if body["token_type"] != "Bearer" || body["spiffe_id"] != jagAgent || body["scope"] != "issues:read issues:write" {
+	if body["token_type"] != "Bearer" || body["spiffe_id"] != "spiffe://omega.local/humans/corp/u-alice" || body["client_id"] != jagAgent || body["scope"] != "issues:read issues:write" {
 		t.Errorf("response: %v", body)
 	}
 	if exp, _ := body["expires_in"].(float64); exp <= 0 || exp > 240 {
@@ -260,16 +260,22 @@ func TestIDJAGGrantIssuesDelegatedSVID(t *testing.T) {
 		t.Errorf("delegation_chain: %v", chain)
 	}
 
-	id, claims, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string))
+	if _, _, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string)); err == nil {
+		t.Errorf("the issued delegated token parsed as a JWT-SVID")
+	}
+	id, claims, err := env.ca.ParseAccessTokenClaims(body["access_token"].(string))
 	if err != nil {
 		t.Fatalf("parse issued token: %v", err)
 	}
-	if id.String() != jagAgent {
+	if id.String() != "spiffe://omega.local/humans/corp/u-alice" {
 		t.Errorf("sub = %s", id)
 	}
 	act, _ := claims["act"].(map[string]any)
-	if act["sub"] != "spiffe://omega.local/humans/corp/u-alice" || act["kind"] != "id-jag" || act["upstream_sub"] != "u-alice" {
-		t.Errorf("act: %v", act)
+	if act["sub"] != jagAgent || len(act) != 1 || claims["client_id"] != jagAgent {
+		t.Errorf("act: %v client_id: %v", act, claims["client_id"])
+	}
+	if g, _ := claims["id_jag"].(map[string]any); g["sub"] != "u-alice" || g["idp"] != "corp" {
+		t.Errorf("id_jag: %v", claims["id_jag"])
 	}
 	if aud, _ := claims["aud"].(string); aud != jagTool {
 		if arr, _ := claims["aud"].([]any); len(arr) != 1 || arr[0] != jagTool {
@@ -303,7 +309,7 @@ func TestIDJAGGrantTokenExtendsThroughTokenExchange(t *testing.T) {
 	resp, raw := postExchange(t, env.srv.URL, api.TokenExchangeRequest{
 		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
 		SubjectToken:      body["access_token"].(string),
-		SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
+		SubjectTokenType:  "urn:ietf:params:oauth:token-type:access_token",
 		ActorToken:        actor.Token,
 		ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
 		RequestedSPIFFEID: subAgent,
@@ -567,7 +573,7 @@ func TestIDJAGGrantMTLSClient(t *testing.T) {
 	}
 
 	resp, body := postTokenWith(t, client, env.srv.URL, form)
-	if resp.StatusCode != http.StatusOK || body["spiffe_id"] != jagAgent {
+	if resp.StatusCode != http.StatusOK || body["client_id"] != jagAgent {
 		t.Fatalf("spiffe_x509: got %d %v", resp.StatusCode, body)
 	}
 
@@ -657,7 +663,7 @@ func TestIDJAGGrantJWTClientUnderRequireAuth(t *testing.T) {
 	jag := env.idp.sign(t, api.IDJAGTyp, env.idp.validClaims())
 
 	resp, body := postTokenWith(t, noCert, env.srv.URL, env.baseForm(t, jag))
-	if resp.StatusCode != http.StatusOK || body["spiffe_id"] != jagAgent {
+	if resp.StatusCode != http.StatusOK || body["client_id"] != jagAgent {
 		t.Fatalf("spiffe_jwt without a cert: got %d %v", resp.StatusCode, body)
 	}
 

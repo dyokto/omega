@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run-demo.sh: IdP-issued ID-JAG -> omega delegated JWT-SVID -> MCP tool.
+# run-demo.sh: IdP-issued ID-JAG -> omega delegated access token -> MCP tool.
 #
 # Asserts:
 #   * the agent redeems the ID-JAG at POST /oauth2/token and the tool
@@ -91,6 +91,13 @@ if ! grep -qF -- "\"delegation_chain\":[\"$ALICE\",\"$AGENT\"]" "$DEMO_DIR/clien
 	exit 1
 fi
 
+for want in "\"principal\":\"$ALICE\"" "\"caller_spiffe_id\":\"$AGENT\""; do
+	if ! grep -qF -- "$want" "$DEMO_DIR/client.out"; then
+		echo "FAIL: tool response did not carry $want" >&2
+		exit 1
+	fi
+done
+
 echo "[demo] verifying the audit log"
 audit=$(curl -fsS "http://127.0.0.1:$SERVER_PORT/v1/audit?since=0")
 allow=$(printf '%s' "$audit" | grep -o '"kind":"token.id_jag"[^}]*"decision":"allow"' | wc -l | tr -d ' ')
@@ -102,4 +109,4 @@ if [[ "$allow" -ne 1 || "$deny" -ne 2 ]]; then
 fi
 
 echo
-echo "[demo] success - ID-JAG redeemed for a delegated JWT-SVID, misuse rejected and audited"
+echo "[demo] success - ID-JAG redeemed for a delegated access token, misuse rejected and audited"

@@ -30,7 +30,7 @@ Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare
 | Domains | A tree of namespaces (`media` → `media.news`) whose admins run their own subtree; policies use `principal in Domain::"media"` | [domains.md](docs/domains.md) |
 | Groups | Groups owned by a domain, with memberships that can expire; policies use `principal in Group::"media:oncall"` | [groups.md](docs/groups.md) |
 | People | OIDC IdP federation, and users and groups pushed from an identity provider over SCIM 2.0 | [scim.md](docs/scim.md) |
-| AI agents | RFC 8693 token exchange with nested `act`, and the ID-JAG grant on `POST /oauth2/token`, optionally DPoP-bound | [id-jag.md](docs/id-jag.md) |
+| AI agents | RFC 8693 token exchange and the ID-JAG grant on `POST /oauth2/token`, issuing RFC 9068 access tokens with the person in `sub` and the agents in nested `act`, optionally DPoP-bound | [id-jag.md](docs/id-jag.md) |
 | Local decisions | The node agent decides from a synced copy of the policy, keeps working through a control-plane outage for a bounded time, and records every decision centrally | [local-pdp.md](docs/local-pdp.md) |
 | Federation | SPIFFE trust bundle exchange (`--federate-with`) | [conformance-spiffe.md](docs/conformance-spiffe.md) |
 | Audit | Hash-chained log with webhook and OTLP forwarding | [observability.md](docs/observability.md) |
@@ -46,7 +46,7 @@ One binary runs every role: `omega server`, `omega agent`, `omega operator`, and
 | --- | --- | --- | --- |
 | Service | X.509-SVID, JWT-SVID | mTLS, AuthZEN PDP | implemented |
 | Person | OIDC, SCIM-provisioned groups | OIDC federation, AuthZEN PDP | implemented |
-| AI agent | JWT-SVID with a delegation chain | RFC 8693 token exchange, ID-JAG grant, AuthZEN PDP | implemented; MCP / A2A as an example |
+| AI agent | JWT-SVID, plus an access token with a delegation chain | RFC 8693 token exchange, ID-JAG grant, AuthZEN PDP | implemented; MCP / A2A as an example |
 
 All three are evaluated by the same Cedar policies and recorded in the same log.
 
@@ -146,7 +146,7 @@ Section-by-section audits live at [docs/conformance-spiffe.md](docs/conformance-
 | Federation            | SPIFFE federation (trust bundle exchange)                      | implemented |
 | Token binding         | RFC 8705 (mTLS-bound)                                          | implemented |
 | OIDC discovery        | OpenID Connect Discovery 1.0 (for JWT-SVID consumers)          | implemented |
-| Token exchange        | RFC 8693 (nested `act`)                                        | implemented |
+| Token exchange        | RFC 8693 (nested `act`), RFC 9068 JWT access tokens            | implemented |
 | Agent authorization   | ID-JAG (draft-ietf-oauth-identity-assertion-authz-grant), RFC 9449 DPoP | implemented |
 | AI agent identity     | MCP (Anthropic), A2A (Google)                                  | example     |
 | Multi-domain identity | IETF WIMSE                                                     | tracked     |

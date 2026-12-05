@@ -100,7 +100,7 @@ func TestIDJAGGrantDPoP(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || body["token_type"] != "DPoP" {
 			t.Fatalf("got %d %v", resp.StatusCode, body)
 		}
-		_, claims, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string))
+		_, claims, err := env.ca.ParseAccessTokenClaims(body["access_token"].(string))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -184,6 +184,28 @@ func TestTokenExchangeHonoursSubjectBinding(t *testing.T) {
 		t.Fatalf("DPoP-bound subject with proof: got %d %v", resp.StatusCode, body)
 	}
 
+	// Neither input is bound: a DPoP proof sent with the request binds the
+	// output to its key, and a bad proof is refused rather than ignored.
+	unbound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool}, time.Minute, nil)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	resp, body := exchange(unbound.Token, key.proof(t, "POST", exchangeURL, time.Now(), "u1"))
+	if resp.StatusCode != http.StatusOK || body["token_type"] != "DPoP" {
+		t.Fatalf("unbound subject with proof: got %d %v, want 200 DPoP", resp.StatusCode, body)
+	}
+	if _, claims, err := env.ca.ParseAccessTokenClaims(body["access_token"].(string)); err != nil {
+		t.Fatalf("parse: %v", err)
+	} else if cnf, _ := claims["cnf"].(map[string]any); cnf["jkt"] != key.jkt {
+		t.Fatalf("unbound subject with proof: cnf = %v, want jkt %s", claims["cnf"], key.jkt)
+	}
+	if resp, body := exchange(unbound.Token, "not-a-proof"); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unbound subject with a bad proof: got %d %v, want 400", resp.StatusCode, body)
+	}
+	if resp, body := exchange(unbound.Token, ""); resp.StatusCode != http.StatusOK || body["token_type"] != "Bearer" {
+		t.Fatalf("unbound subject without proof: got %d %v, want 200 Bearer", resp.StatusCode, body)
+	}
+
 	// The key holder exchanging its bound token with itself keeps the binding.
 	selfBody, _ := json.Marshal(api.TokenExchangeRequest{
 		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -194,11 +216,11 @@ func TestTokenExchangeHonoursSubjectBinding(t *testing.T) {
 		RequestedSPIFFEID: jagAgent,
 		Audience:          []string{"https://elsewhere.example.com"},
 	})
-	resp, body := postWithDPoP(t, env.srv.URL+"/v1/token/exchange", "application/json", string(selfBody), key.proof(t, "POST", exchangeURL, time.Now(), "x2"))
+	resp, body = postWithDPoP(t, env.srv.URL+"/v1/token/exchange", "application/json", string(selfBody), key.proof(t, "POST", exchangeURL, time.Now(), "x2"))
 	if resp.StatusCode != http.StatusOK || body["token_type"] != "DPoP" {
 		t.Fatalf("self-exchange of a bound token: got %d %v, want 200 DPoP", resp.StatusCode, body)
 	}
-	_, claims, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string))
+	_, claims, err := env.ca.ParseAccessTokenClaims(body["access_token"].(string))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

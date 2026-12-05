@@ -81,3 +81,4 @@ index to avoid collisions.
 | [0021](0021-azure-key-vault-remote-signer.md) | Azure Key Vault as a remote signer, not a hosted CA | Accepted |
 | [0022](0022-stored-policies.md) | Cedar policies stored in the control plane | Accepted |
 | [0023](0023-ui-proxy-acts-for-signed-in-people.md) | A web UI acts for signed-in people through their JWT-SVIDs | Accepted |
+| [0024](0024-delegated-tokens-are-access-tokens.md) | Delegated tokens are RFC 9068 access tokens with RFC 8693 `act` | Accepted |

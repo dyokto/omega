@@ -2,7 +2,7 @@
 
 End-to-end demonstration of the Omega delegation surface used by AI
 agents: a human principal mints an identity, a coordinator agent
-exchanges that for a delegated JWT-SVID, the coordinator hands off to
+exchanges that for a delegated access token, the coordinator hands off to
 a sub-agent that performs the actual tool call, and the tool-server
 verifies the leaf token while still seeing the full chain back to the
 human. Every hop is gated by a Cedar policy evaluated through the
@@ -32,19 +32,19 @@ sequenceDiagram
   O->>P: evaluate token.exchange
   P-->>O: allow + delegation_chain=[alice, claude-code]
   O->>A: append token.exchange (allow)
-  O-->>C: t1  sub=claude-code  act={sub:alice}
+  O-->>C: t1  sub=alice  act={sub:claude-code}
 
   Note over C,T: hop 2 (coord -> sub-agent)
-  C->>O: POST /v1/token/exchange  subject=t1 actor=subTok
+  C->>O: POST /v1/token/exchange  subject=t1 (access_token) actor=subTok
   O->>P: evaluate token.exchange
   P-->>O: allow + delegation_chain=[alice, claude-code, github-tool]
   O->>A: append token.exchange (allow)
-  O-->>C: t2  sub=github-tool  act={sub:claude-code, act:{sub:alice}}
+  O-->>C: t2  sub=alice  act={sub:github-tool, act:{sub:claude-code}}
 
   Note over C,T: tool call with leaf token
   C->>T: GET /tool/issues  Authorization: Bearer t2
-  T->>T: verify ES256 (omega JWKS)<br/>check aud=mcp://github-issue<br/>walk act chain
-  T-->>C: {chain:[alice, claude-code, github-tool], issues:[...]}
+  T->>T: verify ES256 (omega JWKS)<br/>check typ=at+jwt, aud=mcp://github-issue<br/>walk act chain
+  T-->>C: {principal:alice, caller:github-tool, chain:[alice, claude-code, github-tool], issues:[...]}
 ```
 
 The control plane runs with `--enforce-token-exchange-policy`, so the
@@ -64,7 +64,7 @@ The script builds `omega`, the tool-server, and the client, then:
 2. starts the tool-server on `127.0.0.1:19000` (verifies tokens against
    `/v1/jwt/bundle`, expects audience `mcp://github-issue`),
 3. runs the client orchestrator,
-4. asserts the tool-server echoed the expected three-element chain,
+4. asserts the tool-server echoed the expected three-element chain, with alice as the principal and the sub-agent as the caller, and that it refuses a plain JWT-SVID,
 5. asserts the audit log contains exactly two `token.exchange` allow
    rows rooted at the human SPIFFE ID,
 6. as a negative case, runs a service-only exchange and asserts the
@@ -77,15 +77,17 @@ Expected tail:
 [client] minted human JWT-SVID  sub=spiffe://omega.local/humans/alice
 [client] minted coord JWT-SVID  sub=spiffe://omega.local/agents/claude-code
 [client] minted sub   JWT-SVID  sub=spiffe://omega.local/agents/claude-code/github-tool
-[client] hop 1: chain=[.../humans/alice .../agents/claude-code]
-[client] hop 2: chain=[.../humans/alice .../agents/claude-code .../agents/claude-code/github-tool]
+[client] hop 1: chain=[.../humans/alice .../agents/claude-code] sub=.../humans/alice client_id=.../agents/claude-code
+[client] hop 2: chain=[.../humans/alice .../agents/claude-code .../agents/claude-code/github-tool] sub=.../humans/alice client_id=.../agents/claude-code/github-tool
 [result] tool-server echoed:
 {"caller_spiffe_id":".../agents/claude-code/github-tool",
  "delegation_chain":[".../humans/alice",".../agents/claude-code",".../agents/claude-code/github-tool"],
  "issues":[{"id":42,"title":"demo issue (echoed by tool-server)"}],
- "ok":true}
+ "ok":true,
+ "principal":".../humans/alice"}
 
 [demo] verifying the tool-server saw the full delegation chain
+[demo] sending the tool a plain JWT-SVID instead -> expect 401
 [demo] verifying the audit log has 2 token.exchange allow rows rooted at alice
 [demo] running negative case (service-only chain, no human root) -> expect 403
 [demo] success - 2-hop delegation reached the tool, policy gated the impostor
@@ -130,15 +132,15 @@ or directory is wired in.
 ## What gets issued
 
 The client mints three plain JWT-SVIDs up front, then walks two
-exchanges:
+exchanges. Each exchange returns an RFC 9068 access token (`typ: at+jwt`) whose `sub` is the human and whose `act` follows RFC 8693 §4.1: the outer `act.sub` is the agent now acting, earlier agents nest inside, and `client_id` repeats the current agent.
 
 | Step | API                               | Subject token | Actor token | Output `sub`           | Output `act`                                   |
 | ---- | --------------------------------- | ------------- | ----------- | ---------------------- | ---------------------------------------------- |
 | 1    | `POST /v1/svid/jwt`               | n/a           | n/a         | `humans/alice`         | n/a                                            |
 | 2    | `POST /v1/svid/jwt`               | n/a           | n/a         | `agents/claude-code`   | n/a                                            |
 | 3    | `POST /v1/svid/jwt`               | n/a           | n/a         | `.../github-tool`      | n/a                                            |
-| 4    | `POST /v1/token/exchange` (hop 1) | alice         | claude-code | `agents/claude-code`   | `{sub: humans/alice}`                          |
-| 5    | `POST /v1/token/exchange` (hop 2) | hop-1 token   | github-tool | `.../github-tool`      | `{sub: claude-code, act: {sub: humans/alice}}` |
+| 4    | `POST /v1/token/exchange` (hop 1) | alice         | claude-code | `humans/alice`         | `{sub: claude-code}`                           |
+| 5    | `POST /v1/token/exchange` (hop 2) | hop-1 token   | github-tool | `humans/alice`         | `{sub: github-tool, act: {sub: claude-code}}`  |
 | 6    | `GET /tool/issues`                | n/a           | n/a         | (Bearer = hop-2 token) | (tool-server walks act chain)                  |
 
 Steps 1–3 are stand-ins for whatever produces the up-front identities
@@ -161,7 +163,7 @@ tool-server. Idempotent.
 | Path                            | Purpose                                                                                 |
 | ------------------------------- | --------------------------------------------------------------------------------------- |
 | `policies/token-exchange.cedar` | the Cedar policy that gates `Action::"token.exchange"`                                  |
-| `tool-server/main.go`           | echo MCP server: verifies ES256 JWT-SVIDs against Omega's JWKS and prints the act chain |
+| `tool-server/main.go`           | echo MCP server: verifies ES256 `at+jwt` tokens against Omega's JWKS and prints the act chain |
 | `client/main.go`                | orchestrator: mints 3 SVIDs, runs 2 exchanges, calls the tool with the leaf token       |
 | `run-demo.sh`                   | end-to-end script with positive and negative assertions                                 |
 | `Makefile`                      | `make demo` / `make down` wrappers                                                      |
