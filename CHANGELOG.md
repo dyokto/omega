@@ -8,7 +8,7 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
 - **Breaking: a nested object in AuthZEN `context` or in subject / resource `properties` reaches Cedar as a record** (#274). It used to arrive as its JSON text, so `context.principal.id` was an error and a policy could only match the object with `like`. Policies that matched that text must read the attributes instead.
 
