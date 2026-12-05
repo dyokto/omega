@@ -91,6 +91,7 @@ func newServerCommand() *cobra.Command {
 		haLeaderKey                int64
 		haPollEvery                time.Duration
 		enforceTokenExchangePol    bool
+		tokenExchangeAudiences     []string
 		entityStoreSearch          bool
 		spiffeBundleRefreshHint    time.Duration
 		k8sAttestEnable            bool
@@ -569,6 +570,7 @@ func newServerCommand() *cobra.Command {
 			apiServer := api.NewServer(store, ca, pdp).
 				WithFederation(fed).
 				WithEnforceTokenExchangePolicy(enforceTokenExchangePol).
+				WithTokenExchangeAudiences(tokenExchangeAudiences...).
 				WithSPIFFEBundleRefreshHint(spiffeBundleRefreshHint).
 				WithBundleSequencer(bundleSeq).
 				WithRequireAuth(requireAuth).
@@ -884,6 +886,9 @@ func newServerCommand() *cobra.Command {
 			"Each row records its key_id. Empty (default) keeps the legacy unkeyed chain for backward "+
 			"compatibility. Keep this file outside --data-dir and out of DB backups; SIGHUP reloads it for rotation.")
 
+	cmd.Flags().StringArrayVar(&tokenExchangeAudiences, "token-exchange-audience", []string{api.DefaultTokenExchangeAudience},
+		"audience that marks a token as issued for POST /v1/token/exchange (repeatable). The actor token must carry one, and so must "+
+			"the subject token unless the actor already holds it. --issuer-url is always accepted too.")
 	cmd.Flags().BoolVar(&enforceTokenExchangePol, "enforce-token-exchange-policy", false,
 		"evaluate POST /v1/token/exchange through the loaded Cedar policy set "+
 			"(action=token.exchange, default-deny). When false, only the built-in "+

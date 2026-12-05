@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,6 +123,38 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Under --require-auth the actor token must be the caller's own, so
+	// a party that was sent an agent's JWT-SVID cannot act as that agent.
+	if caller := CallerSPIFFEID(r.Context()); caller != "" && caller != actorID.String() {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("actor_token sub %q is not the authenticated caller %q", actorID, caller))
+		return
+	}
+	// RFC 8693 §2.1: the inputs are tokens presented to this server, so
+	// each must have been issued for it. A subject token the actor
+	// already holds (its own JWT-SVID, or a delegated token issued to it)
+	// may carry any audience; a token a party merely received for its
+	// own audience cannot be exchanged by that party.
+	holder := subjectID.String()
+	if subjectDelegated {
+		holder, _ = subjectClaims["client_id"].(string)
+	}
+	if !s.forTokenExchange(actorClaims) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("actor_token: aud must include a token-exchange audience %q", s.tokenExchangeAudiences()))
+		return
+	}
+	if actorID.String() != holder && !s.forTokenExchange(subjectClaims) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("subject_token: aud must include a token-exchange audience %q unless the actor holds it", s.tokenExchangeAudiences()))
+		return
+	}
+	// RFC 8693 §5 leaves narrowing to the server: a delegated subject's
+	// scope bounds the output's (ADR 0011 §5 for ID-JAG grants).
+	scope, err := narrowScope(subjectClaims, req.Scope)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	req.Scope = scope
+
 	requestedID, err := spiffeid.FromString(req.RequestedSPIFFEID)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("requested_spiffe_id: %w", err))
@@ -146,9 +179,15 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// before it nest inside. Only a delegated subject token carries
 	// prior actors. A JWT-SVID's own act (the OIDC IdP that vouched for
 	// a person, see oidc.go) is not a delegation and is not copied.
+	// An actor exchanging a token it already acts on (to change its
+	// audience, say) does not appear twice.
 	newAct := map[string]any{"sub": actorID.String()}
 	if priorAct, ok := subjectClaims["act"].(map[string]any); ok && subjectDelegated {
-		newAct["act"] = priorAct
+		if priorAct["sub"] == actorID.String() {
+			newAct = priorAct
+		} else {
+			newAct["act"] = priorAct
+		}
 	}
 
 	chain := append([]string{subjectID.String()}, flattenActChain(newAct)...) // root → leaf
@@ -181,6 +220,8 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 			Context: map[string]any{
 				"delegation_depth":   len(chain) - 1,
 				"requested_audience": req.Audience,
+				"subject_audience":   audienceValues(subjectClaims["aud"]),
+				"subject_scope":      claimString(subjectClaims, "scope"),
 			},
 		}
 		resp, err := s.policy.Evaluate(evalReq)
@@ -239,10 +280,6 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// does.
 	tokenType := "Bearer"
 	cnf, hasCnf := actorClaims["cnf"]
-	holder := subjectID.String()
-	if subjectDelegated {
-		holder, _ = subjectClaims["client_id"].(string)
-	}
 	if !hasCnf && actorID.String() == holder {
 		cnf, hasCnf = subjectClaims["cnf"]
 	}
@@ -376,4 +413,52 @@ func claimNumericDate(claims map[string]any, name string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// tokenExchangeAudiences is the set of audiences that mark a token as
+// issued for POST /v1/token/exchange.
+func (s *Server) tokenExchangeAudiences() []string {
+	auds := s.exchangeAudiences
+	if len(auds) == 0 {
+		auds = []string{DefaultTokenExchangeAudience}
+	}
+	if iss := s.ca.IssuerURL(); iss != "" {
+		auds = append(append([]string(nil), auds...), iss)
+	}
+	return auds
+}
+
+// forTokenExchange reports whether claims carry a token-exchange audience.
+func (s *Server) forTokenExchange(claims map[string]any) bool {
+	got := audienceValues(claims["aud"])
+	for _, want := range s.tokenExchangeAudiences() {
+		if slices.Contains(got, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// narrowScope returns the scope of the exchange result. A subject token
+// without scope leaves the request's as is. One with scope bounds it: an
+// empty request inherits it, and every requested value must be in it.
+func narrowScope(subjectClaims map[string]any, requested string) (string, error) {
+	granted := strings.Fields(claimString(subjectClaims, "scope"))
+	if len(granted) == 0 {
+		return requested, nil
+	}
+	if strings.TrimSpace(requested) == "" {
+		return strings.Join(granted, " "), nil
+	}
+	for _, v := range strings.Fields(requested) {
+		if !slices.Contains(granted, v) {
+			return "", fmt.Errorf("scope %q is not granted by the subject token (%q)", v, strings.Join(granted, " "))
+		}
+	}
+	return strings.Join(strings.Fields(requested), " "), nil
+}
+
+func claimString(claims map[string]any, name string) string {
+	v, _ := claims[name].(string)
+	return v
 }

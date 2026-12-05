@@ -172,7 +172,7 @@ func TestTokenExchangeHonoursSubjectBinding(t *testing.T) {
 		return postWithDPoP(t, env.srv.URL+"/v1/token/exchange", "application/json", string(body), proof)
 	}
 
-	dpopBound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool}, time.Minute,
+	dpopBound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool, "omega-internal"}, time.Minute,
 		map[string]any{"cnf": map[string]any{"jkt": key.jkt}})
 	if err != nil {
 		t.Fatalf("mint: %v", err)
@@ -186,7 +186,7 @@ func TestTokenExchangeHonoursSubjectBinding(t *testing.T) {
 
 	// Neither input is bound: a DPoP proof sent with the request binds the
 	// output to its key, and a bad proof is refused rather than ignored.
-	unbound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool}, time.Minute, nil)
+	unbound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool, "omega-internal"}, time.Minute, nil)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestTokenExchangeHonoursSubjectBinding(t *testing.T) {
 		t.Fatalf("self-exchange dropped the binding: cnf = %v", claims["cnf"])
 	}
 
-	certBound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool}, time.Minute,
+	certBound, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{jagTool, "omega-internal"}, time.Minute,
 		map[string]any{"cnf": map[string]any{"x5t#S256": "AAAA"}})
 	if err != nil {
 		t.Fatalf("mint: %v", err)
