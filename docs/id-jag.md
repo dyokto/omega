@@ -1,6 +1,6 @@
 # ID-JAG: letting an enterprise IdP authorize an AI agent
 
-This page explains how Omega accepts an Identity Assertion JWT Authorization Grant (ID-JAG) and turns it into a delegated JWT-SVID, and walks through the runnable demo in [`examples/id-jag/`](../examples/id-jag/). The design decision and its trade-offs are recorded in [ADR 0011](adr/0011-id-jag-authorization-grant.md).
+This page explains how Omega accepts an Identity Assertion JWT Authorization Grant (ID-JAG) and turns it into a delegated access token, and walks through the runnable demo in [`examples/id-jag/`](../examples/id-jag/). The design decision and its trade-offs are recorded in [ADR 0011](adr/0011-id-jag-authorization-grant.md).
 
 ## The problem
 
@@ -33,7 +33,7 @@ flowchart LR
   O -. trusts keys of .-> IDP
   O --> P
   O --> L
-  O -- "delegated JWT-SVID (act = alice)" --> A
+  O -- "delegated access token (sub = alice, act = agent)" --> A
   A -- Bearer --> T
   T -. verifies with Omega JWKS .-> O
 ```
@@ -58,7 +58,7 @@ sequenceDiagram
   I-->>A: ID-JAG (typ oauth-id-jag+jwt, 5 min)
   A->>O: POST /oauth2/token<br/>grant_type = jwt-bearer, assertion = ID-JAG<br/>client_assertion = agent JWT-SVID (jwt-spiffe)
   Note over O: validate (next section), Cedar gate, audit
-  O-->>A: JWT-SVID sub = agent, act.sub = alice<br/>expires no later than the ID-JAG
+  O-->>A: at+jwt sub = alice, act.sub = agent<br/>expires no later than the ID-JAG
   A->>T: GET /tool/issues (Bearer)
   T-->>A: result, delegation_chain = [alice, agent]
 ```
@@ -83,7 +83,7 @@ flowchart TD
   N -- no --> E4[400 invalid_target / invalid_scope + audit deny]
   N -- yes --> P{Cedar permits<br/>Action token.id_jag?<br/>default deny, always evaluated}
   P -- no --> E3
-  P -- yes --> I[issue JWT-SVID for the client<br/>act.sub = user SPIFFE ID<br/>ttl = ID-JAG remaining life]
+  P -- yes --> I[issue at+jwt for the user<br/>act.sub = client_id = client SPIFFE ID<br/>ttl = ID-JAG remaining life]
   I --> AU{allow row appended<br/>to the audit chain?}
   AU -- no --> E5[500 server_error,<br/>token withheld]
   AU -- yes --> OK[200 token]
@@ -119,36 +119,38 @@ An ID-JAG as the demo IdP issues it (header, then claims):
 }
 ```
 
-The JWT-SVID Omega issues for it. The user lives in `act`, so the token is still the agent's own identity, and the tool can see on whose behalf it acts:
+The token Omega issues for it is an RFC 9068 JWT access token (`typ: at+jwt`), shaped as [ADR 0024](adr/0024-delegated-tokens-are-access-tokens.md) describes. It is about the user (`sub`) and issued to the agent, which RFC 8693 §4.1 puts in `act` and RFC 9068 in `client_id`. `id_jag` records the grant it came from. Because of its `typ`, it is not a JWT-SVID, so a JWT-SVID verifier cannot mistake it for the user's own identity:
 
 ```json
 {
   "iss": "https://omega.demo.local",
-  "sub": "spiffe://omega.local/agents/claude-code",
+  "sub": "spiffe://omega.local/humans/corp/alice",
   "aud": "mcp://github-issue",
+  "client_id": "spiffe://omega.local/agents/claude-code",
   "scope": "issues:read",
   "act": {
-    "sub": "spiffe://omega.local/humans/corp/alice",
-    "kind": "id-jag",
+    "sub": "spiffe://omega.local/agents/claude-code"
+  },
+  "id_jag": {
     "idp": "corp",
-    "upstream_iss": "http://127.0.0.1:19100",
-    "upstream_sub": "alice",
+    "iss": "http://127.0.0.1:19100",
+    "sub": "alice",
     "jti": "9f1c..."
   },
   "exp": 1791635924
 }
 ```
 
-`act.sub` is rendered from the `template=` of the `--id-jag-idp` entry (`spiffe://omega.local/humans/{idp}/{sub}` in the demo). The placeholders are the same as for `--oidc-idp`, and a claim value containing `/` is rejected so it cannot forge extra path segments.
+`sub` is rendered from the `template=` of the `--id-jag-idp` entry (`spiffe://omega.local/humans/{idp}/{sub}` in the demo). The placeholders are the same as for `--oidc-idp`, and a claim value containing `/` is rejected so it cannot forge extra path segments.
 
 ## Extending the chain
 
-The issued JWT-SVID has the same shape as a `POST /v1/token/exchange` result, so the agent can hand work to a sub-agent with the existing endpoint. Each hop is gated and audited, and the user stays at the root:
+The issued token has the same shape as a `POST /v1/token/exchange` result, so the agent can hand work to a sub-agent with the existing endpoint, passing it as a `subject_token` of type `urn:ietf:params:oauth:token-type:access_token`. Each hop is gated and audited, and the user stays at the root:
 
 ```mermaid
 flowchart LR
-  J[ID-JAG<br/>user alice] -->|POST /oauth2/token| T1["JWT-SVID<br/>sub = claude-code<br/>act = {alice}"]
-  T1 -->|POST /v1/token/exchange<br/>actor = github-tool SVID| T2["JWT-SVID<br/>sub = github-tool<br/>act = {claude-code, act = {alice}}"]
+  J[ID-JAG<br/>user alice] -->|POST /oauth2/token| T1["at+jwt<br/>sub = alice<br/>act = {claude-code}"]
+  T1 -->|POST /v1/token/exchange<br/>actor = github-tool SVID| T2["at+jwt<br/>sub = alice<br/>act = {github-tool, act = {claude-code}}"]
   T2 -->|Bearer| Tool[MCP tool<br/>chain = alice → claude-code → github-tool]
 ```
 

@@ -191,6 +191,10 @@ type Authority interface {
 	IssueSVID(id spiffeid.ID, csr *x509.CertificateRequest) (*SVID, error)
 
 	IssueJWTSVID(id spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any) (*JWTSVID, error)
+	// IssueAccessToken signs an RFC 9068 JWT access token (JOSE typ
+	// at+jwt) for the delegated tokens of ADR 0024. It is signed with
+	// the JWT-SVID key but is not a JWT-SVID.
+	IssueAccessToken(sub spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any) (*JWTSVID, error)
 	JWTKeyID() (string, error)
 	JWTBundle() ([]byte, error)
 	// IssuerURL returns the OIDC issuer URL configured for this
@@ -203,6 +207,9 @@ type Authority interface {
 	// Used by token-exchange flows where the input token's audience is
 	// not relevant to the new issuance.
 	ParseJWTSVIDClaims(token string) (spiffeid.ID, map[string]any, error)
+	// ParseAccessTokenClaims is ParseJWTSVIDClaims for a delegated
+	// access token this authority issued (typ at+jwt only).
+	ParseAccessTokenClaims(token string) (spiffeid.ID, map[string]any, error)
 }
 
 // New builds an Authority from cfg. It is the only constructor that

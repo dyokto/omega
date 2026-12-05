@@ -10,6 +10,9 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ### Changed
 
+- **Breaking: delegated tokens follow RFC 8693 §4.1 and RFC 9068** ([ADR 0024](docs/adr/0024-delegated-tokens-are-access-tokens.md), #269). `POST /v1/token/exchange` and the ID-JAG grant used to issue a JWT-SVID with the agent in `sub` and the user in `act.sub`, the reverse of the RFC, so an RFC-following PEP took the agent for the principal. They now issue a JWT access token with `typ: at+jwt`: `sub` is the user, the outermost `act.sub` is the agent acting now with earlier agents nested inside, and `client_id` is that agent. `iss` is always set. ID-JAG grant details move from `act` to an `id_jag` claim. Responses carry the user in `spiffe_id` and the agent in a new `client_id`; `issued_token_type` is `urn:ietf:params:oauth:token-type:access_token`. To chain exchanges, send the previous result with `subject_token_type` `urn:ietf:params:oauth:token-type:access_token`. Every JWT-SVID check now refuses a `typ` other than `JWT` or `JOSE` (JWT-SVID §3.1), so a delegated token cannot pass as the user's JWT-SVID, and resource servers that validated delegated tokens as JWT-SVIDs must parse them as access tokens. Cedar attributes for `token.exchange` and `token.id_jag` are unchanged, except for a person's JWT-SVID from `POST /v1/oidc/exchange` used as the subject: its IdP `act` no longer enters the chain, so `acting_for` is the person's SPIFFE ID instead of the raw IdP subject and `delegation_depth` is one lower. An OIDC relying party federated with `--issuer-url` must reject `typ: at+jwt`, since the exchange caller picks `aud`.
+- **An unbound token-exchange result is bound to a DPoP proof sent with the request**, as the ID-JAG grant already did; a bad proof is refused.
+
 - **Transferred to `github.com/dyokto/omega`.** The Go module path is now
   `github.com/dyokto/omega`; releases up to v0.15.2 stay resolvable under
   `github.com/kanywst/omega` from the module proxy. New images publish to

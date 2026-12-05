@@ -907,10 +907,14 @@ paths:
       operationId: tokenExchange
       summary: RFC 8693 token exchange.
       description: |
-        Issues a new JWT-SVID that delegates the subject token's
-        principal to the actor identity, recording the chain in the
-        nested `act` claim. The output token's TTL is capped at the
-        subject token's remaining lifetime.
+        Issues an RFC 9068 JWT access token (`typ: at+jwt`, ADR 0024)
+        that delegates the subject token's principal to the actor:
+        `sub` is the principal, the outermost `act.sub` and `client_id`
+        are the actor, and the actors of a delegated subject token nest
+        inside `act`. The subject token is a JWT-SVID or a delegated
+        token from this server; the actor token is a JWT-SVID. JWT-SVID
+        validators refuse the output. Its TTL is capped at the subject
+        token's remaining lifetime.
 
         When the server is started with token-exchange policy
         enforcement enabled, the request is also evaluated through
@@ -922,13 +926,15 @@ paths:
         that key (`htu` = `<issuer>/v1/token/exchange`); one with
         `cnf.x5t#S256` needs the matching client certificate. Any
         other `cnf` is refused. The output keeps the actor token's
-        binding, or the subject token's when the actor is the
-        subject's own principal.
+        binding, or the subject token's when the actor already holds
+        it (the principal of a JWT-SVID, the `client_id` of a delegated
+        token). An output with neither is bound to the key of a DPoP
+        proof sent with the request.
       parameters:
         - name: DPoP
           in: header
           required: false
-          description: DPoP proof for a DPoP-bound subject or actor token.
+          description: DPoP proof for a DPoP-bound subject or actor token, or to bind an unbound output.
           schema:
             type: string
       requestBody:
@@ -939,7 +945,7 @@ paths:
               $ref: "#/components/schemas/TokenExchangeRequest"
       responses:
         "200":
-          description: New JWT-SVID with delegation chain.
+          description: Delegated access token with its delegation chain.
           content:
             application/json:
               schema:
@@ -957,7 +963,7 @@ paths:
     post:
       tags: [id-jag, leader-only]
       operationId: oauthToken
-      summary: Redeem an ID-JAG for a delegated JWT-SVID (RFC 7523 jwt-bearer).
+      summary: Redeem an ID-JAG for a delegated access token (RFC 7523 jwt-bearer).
       description: |
         Enabled by `--id-jag-idp` (requires `--issuer-url`). The client
         authenticates by its SPIFFE ID, either with a verified mTLS
@@ -972,8 +978,10 @@ paths:
         The ID-JAG must carry `typ: oauth-id-jag+jwt`, an `aud` equal
         to the issuer, a `client_id` equal to the authenticated SPIFFE
         ID, `jti`, `iat`, `exp` and a `resource`, and verify against a
-        trusted IdP. The issued JWT-SVID is for the client, names the
-        user in `act`, and expires no later than the ID-JAG. Every
+        trusted IdP. The issued token is an RFC 9068 access token
+        (`typ: at+jwt`, ADR 0024) with the user in `sub`, the client in
+        `act.sub` and `client_id`, the grant in `id_jag`, and expires no
+        later than the ID-JAG. Every
         grant is evaluated by Cedar as `Action::"token.id_jag"` with
         default deny. Every grant
         and every refusal from an authenticated client is audited as
@@ -999,7 +1007,7 @@ paths:
               $ref: "#/components/schemas/OAuthTokenRequest"
       responses:
         "200":
-          description: Delegated JWT-SVID.
+          description: Delegated access token.
           headers:
             Cache-Control:
               schema:
@@ -1897,7 +1905,7 @@ components:
     OAuthTokenResponse:
       type: object
       additionalProperties: false
-      required: [access_token, token_type, expires_in, resource, spiffe_id, delegation_chain, kid]
+      required: [access_token, token_type, expires_in, resource, spiffe_id, client_id, delegation_chain, kid]
       properties:
         access_token:
           type: string
@@ -1914,6 +1922,10 @@ components:
             type: string
         spiffe_id:
           type: string
+          description: The user (`sub`).
+        client_id:
+          type: string
+          description: The client (`act.sub`).
         delegation_chain:
           type: array
           items:
@@ -2932,10 +2944,14 @@ components:
           const: "urn:ietf:params:oauth:grant-type:token-exchange"
         subject_token:
           type: string
-          description: JWT-SVID for the principal being delegated.
+          description: |
+            JWT-SVID for the principal being delegated, or a delegated
+            access token from this server to extend its chain.
         subject_token_type:
           type: string
-          const: "urn:ietf:params:oauth:token-type:jwt"
+          enum:
+            - "urn:ietf:params:oauth:token-type:jwt"
+            - "urn:ietf:params:oauth:token-type:access_token"
         actor_token:
           type: string
           description: JWT-SVID for the workload requesting the exchange.
@@ -2945,9 +2961,9 @@ components:
         requested_spiffe_id:
           type: string
           description: |
-            SPIFFE ID for the issued token. Must equal `actor_token.sub`
-            (a workload can only request a delegated token for
-            itself).
+            The actor the token is issued to (`act.sub`, `client_id`).
+            Must equal `actor_token.sub` (a workload can only request a
+            delegated token for itself).
         audience:
           type: array
           minItems: 1
@@ -2968,6 +2984,7 @@ components:
         - token_type
         - expires_in
         - spiffe_id
+        - client_id
         - audience
         - delegation_chain
         - kid
@@ -2976,11 +2993,11 @@ components:
           type: string
         issued_token_type:
           type: string
-          const: "urn:ietf:params:oauth:token-type:jwt"
+          const: "urn:ietf:params:oauth:token-type:access_token"
         token_type:
           type: string
           enum: [Bearer, DPoP]
-          description: DPoP when the output inherits a cnf.jkt binding.
+          description: DPoP when the output carries a cnf.jkt binding.
         expires_in:
           type: integer
           minimum: 0
@@ -2988,6 +3005,10 @@ components:
           type: string
         spiffe_id:
           type: string
+          description: The principal (`sub`).
+        client_id:
+          type: string
+          description: The actor (`act.sub`).
         audience:
           type: array
           items:

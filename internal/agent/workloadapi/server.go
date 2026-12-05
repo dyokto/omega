@@ -584,6 +584,12 @@ func validateAgainstJWKS(ctx context.Context, s *Server, token, audience string)
 	if len(parsed.Headers) == 0 {
 		return "", nil, status.Error(codes.InvalidArgument, "jwt has no header")
 	}
+	// The control plane signs delegated access tokens (typ at+jwt, whose
+	// sub is the person an agent acts for) with the same keys, so the
+	// typ check is what keeps one from validating as that person.
+	if err := identity.CheckJWTSVIDType(parsed); err != nil {
+		return "", nil, status.Errorf(codes.PermissionDenied, "%v", err)
+	}
 	kid := parsed.Headers[0].KeyID
 	key, ok := keySet[kid]
 	if !ok {

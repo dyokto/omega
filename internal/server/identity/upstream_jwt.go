@@ -103,6 +103,9 @@ func (u *upstreamSource) validateUpstreamJWT(token string, aud *string) (spiffei
 	if len(parsed.Headers) == 0 {
 		return spiffeid.ID{}, nil, errors.New("jwt has no header")
 	}
+	if err := CheckJWTSVIDType(parsed); err != nil {
+		return spiffeid.ID{}, nil, err
+	}
 	kid := parsed.Headers[0].KeyID
 	if kid == "" {
 		return spiffeid.ID{}, nil, errors.New("jwt has no kid header")

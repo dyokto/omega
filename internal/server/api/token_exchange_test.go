@@ -79,8 +79,11 @@ func TestTokenExchangeBasic(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if out.SPIFFEID != agent {
-		t.Errorf("sub: got %q want %q", out.SPIFFEID, agent)
+	if out.SPIFFEID != human || out.ClientID != agent {
+		t.Errorf("spiffe_id, client_id: got %q, %q want %q, %q", out.SPIFFEID, out.ClientID, human, agent)
+	}
+	if out.IssuedTokenType != "urn:ietf:params:oauth:token-type:access_token" {
+		t.Errorf("issued_token_type: %q", out.IssuedTokenType)
 	}
 	if out.Scope != "github:issues:read" {
 		t.Errorf("scope: %q", out.Scope)
@@ -98,12 +101,22 @@ func TestTokenExchangeBasic(t *testing.T) {
 	if err := parsed.UnsafeClaimsWithoutVerification(&claims); err != nil {
 		t.Fatalf("read claims: %v", err)
 	}
-	if claims["sub"] != agent {
-		t.Errorf("token sub: got %v want %s", claims["sub"], agent)
+	// RFC 8693 §4.1: sub is the principal, act.sub the actor.
+	if claims["sub"] != human {
+		t.Errorf("token sub: got %v want %s", claims["sub"], human)
 	}
 	act, _ := claims["act"].(map[string]any)
-	if act == nil || act["sub"] != human {
-		t.Errorf("act.sub: got %v want %s", act, human)
+	if act == nil || act["sub"] != agent || act["act"] != nil {
+		t.Errorf("act: got %v want {sub: %s}", act, agent)
+	}
+	if claims["client_id"] != agent {
+		t.Errorf("client_id: got %v want %s", claims["client_id"], agent)
+	}
+	if claims["iss"] == nil || claims["iss"] == "" {
+		t.Errorf("iss must be set on a delegated access token")
+	}
+	if typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string); typ != "at+jwt" {
+		t.Errorf("typ: got %q want at+jwt", typ)
 	}
 	if claims["scope"] != "github:issues:read" {
 		t.Errorf("token scope: %v", claims["scope"])
@@ -203,11 +216,11 @@ func TestTokenExchangeMultiHopNests(t *testing.T) {
 	_ = json.Unmarshal(raw1, &hop1)
 
 	// Hop 2: (human → coordinator) → sub-agent. Subject token is now
-	// the hop1 output, which already carries act={sub:human}.
+	// the hop1 output, which already carries act={sub:coordinator}.
 	resp2, raw2 := postExchange(t, srv.URL, api.TokenExchangeRequest{
 		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
 		SubjectToken:      hop1.AccessToken,
-		SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
+		SubjectTokenType:  "urn:ietf:params:oauth:token-type:access_token",
 		ActorToken:        subTok,
 		ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
 		RequestedSPIFFEID: sub,
@@ -223,17 +236,60 @@ func TestTokenExchangeMultiHopNests(t *testing.T) {
 		t.Errorf("hop2 chain: got %v want %v", got, want)
 	}
 
-	// Inner act.act must reach back to the human at the bottom.
+	// The principal stays in sub; the current actor is the outer act and
+	// the coordinator, who acted first, nests inside it (RFC 8693 §4.1).
 	parsed, _ := jwt.ParseSigned(hop2.AccessToken, []jose.SignatureAlgorithm{jose.ES256})
 	var claims map[string]any
 	_ = parsed.UnsafeClaimsWithoutVerification(&claims)
+	if claims["sub"] != human || claims["client_id"] != sub {
+		t.Errorf("hop2 sub, client_id: got %v, %v want %s, %s", claims["sub"], claims["client_id"], human, sub)
+	}
 	a1, _ := claims["act"].(map[string]any)
-	if a1["sub"] != coord {
-		t.Errorf("hop2 act.sub: got %v want %s", a1["sub"], coord)
+	if a1["sub"] != sub {
+		t.Errorf("hop2 act.sub: got %v want %s", a1["sub"], sub)
 	}
 	a2, _ := a1["act"].(map[string]any)
-	if a2["sub"] != human {
-		t.Errorf("hop2 act.act.sub: got %v want %s", a2["sub"], human)
+	if a2["sub"] != coord || a2["act"] != nil {
+		t.Errorf("hop2 act.act: got %v want {sub: %s}", a2, coord)
+	}
+}
+
+// A delegated token names the principal in sub, so it must never pass
+// as that principal's JWT-SVID, and it cannot act for anyone.
+func TestTokenExchangeOutputIsNotAJWTSVID(t *testing.T) {
+	srv := newTestServer(t)
+	human := "spiffe://omega.local/humans/u-alice"
+	agent := "spiffe://omega.local/agents/claude/inst-1"
+	other := "spiffe://omega.local/agents/other/inst-1"
+
+	resp, raw := postExchange(t, srv.URL, api.TokenExchangeRequest{
+		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
+		SubjectToken:      issueJWT(t, srv.URL, human, []string{"omega-internal"}),
+		SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
+		ActorToken:        issueJWT(t, srv.URL, agent, []string{"omega-internal"}),
+		ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
+		RequestedSPIFFEID: agent,
+		Audience:          []string{"omega-internal"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: %d %s", resp.StatusCode, raw)
+	}
+	var out api.TokenExchangeResponse
+	_ = json.Unmarshal(raw, &out)
+
+	// As the actor token of a further exchange: refused, since only a
+	// JWT-SVID authenticates an actor.
+	resp, raw = postExchange(t, srv.URL, api.TokenExchangeRequest{
+		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
+		SubjectToken:      issueJWT(t, srv.URL, other, []string{"omega-internal"}),
+		SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
+		ActorToken:        out.AccessToken,
+		ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
+		RequestedSPIFFEID: human,
+		Audience:          []string{"omega-internal"},
+	})
+	if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(raw, []byte("not a JWT-SVID")) {
+		t.Errorf("delegated token as actor_token: got %d %s, want 400", resp.StatusCode, raw)
 	}
 }
 
