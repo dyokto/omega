@@ -8,9 +8,13 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-06
+
+Delegated tokens follow RFC 8693 and RFC 9068 (breaking), token exchange binds its inputs (GHSA-c34v-4rgf-cccp), and the project moves to `github.com/dyokto/omega`.
+
 ### Security
 
-- **Token exchange binds its inputs and no longer widens scope.** Any workload could exchange a delegated token it was only sent for its own audience, replay another workload's JWT-SVID as the actor token, and ask for more `scope` than the subject token carried, which also undid the narrowing of the ID-JAG grant. The actor token must now carry a `--token-exchange-audience` (default `omega-internal`; `--issuer-url` is always accepted) and, under `--require-auth`, be the mTLS caller's. The subject token must carry one too unless the actor already holds it. A subject token's `scope` bounds the output's. The policy gate's context gains `subject_audience` and `subject_scope`. Clients that minted exchange inputs for another audience, or chained an ID-JAG token straight to a sub-agent, now get 400; see [docs/id-jag.md](docs/id-jag.md#extending-the-chain).
+- **Token exchange binds its inputs and no longer widens scope.** Any workload could exchange a delegated token it was only sent for its own audience, replay another workload's JWT-SVID as the actor token, and ask for more `scope` than the subject token carried, which also undid the narrowing of the ID-JAG grant. The actor token must now carry a `--token-exchange-audience` (default `omega-internal`; `--issuer-url` is always accepted) and, under `--require-auth`, be the mTLS caller's. The subject token must carry one too unless the actor already holds it. A subject token's `scope` bounds the output's. The policy gate's context gains `subject_audience` and `subject_scope`. Clients that minted exchange inputs for another audience, or chained an ID-JAG token straight to a sub-agent, now get 400; see [docs/id-jag.md](docs/id-jag.md#extending-the-chain). [GHSA-c34v-4rgf-cccp](https://github.com/dyokto/omega/security/advisories/GHSA-c34v-4rgf-cccp).
 
 ### Changed
 
@@ -1068,7 +1072,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/kanywst/omega/compare/v0.15.2...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/dyokto/omega/compare/v0.15.2...v0.16.0
 [0.15.2]: https://github.com/kanywst/omega/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/kanywst/omega/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/kanywst/omega/compare/v0.14.0...v0.15.0
