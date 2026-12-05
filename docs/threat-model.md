@@ -350,6 +350,7 @@ own SVID and asks for a delegated token in someone else's name.
   `requested_spiffe_id == actor_token.sub` regardless of policy
   configuration. The optional Cedar gate
   (`WithEnforceTokenExchangePolicy`) layers further restrictions.
+- Under `--require-auth` the actor token's `sub` must be the mTLS caller. The actor token must carry a `--token-exchange-audience` (default `omega-internal`, plus `--issuer-url`), and so must the subject token unless the actor already holds it (its own JWT-SVID, or a delegated token whose `client_id` it is), so a party that received a token for its own audience cannot exchange it. A delegated subject's `scope` bounds the output's. The output's `aud` is still the caller's choice; the policy gate sees `subject_audience` and `subject_scope` to constrain it.
 - Residual risk: if the `actor_token` was issued by the same Omega
   server, this baseline holds. Cross-issuer delegation chains are
   not supported today.

@@ -145,12 +145,13 @@ The token Omega issues for it is an RFC 9068 JWT access token (`typ: at+jwt`), s
 
 ## Extending the chain
 
-The issued token has the same shape as a `POST /v1/token/exchange` result, so the agent can hand work to a sub-agent with the existing endpoint, passing it as a `subject_token` of type `urn:ietf:params:oauth:token-type:access_token`. Each hop is gated and audited, and the user stays at the root:
+The issued token has the same shape as a `POST /v1/token/exchange` result, passed as a `subject_token` of type `urn:ietf:params:oauth:token-type:access_token`. Its audience is the tool, so only the agent it was issued to may exchange it. The agent first exchanges it for a token-exchange audience (`--token-exchange-audience`, default `omega-internal`), which keeps the granted scope, and hands that to a sub-agent. A hop may narrow the scope but not widen it. Each hop is gated and audited, and the user stays at the root:
 
 ```mermaid
 flowchart LR
-  J[ID-JAG<br/>user alice] -->|POST /oauth2/token| T1["at+jwt<br/>sub = alice<br/>act = {claude-code}"]
-  T1 -->|POST /v1/token/exchange<br/>actor = github-tool SVID| T2["at+jwt<br/>sub = alice<br/>act = {github-tool, act = {claude-code}}"]
+  J[ID-JAG<br/>user alice] -->|POST /oauth2/token| T1["at+jwt, aud = tool<br/>sub = alice<br/>act = {claude-code}"]
+  T1 -->|POST /v1/token/exchange<br/>actor = claude-code SVID| T1b["at+jwt, aud = omega-internal<br/>sub = alice<br/>act = {claude-code}"]
+  T1b -->|POST /v1/token/exchange<br/>actor = github-tool SVID| T2["at+jwt, aud = tool<br/>sub = alice<br/>act = {github-tool, act = {claude-code}}"]
   T2 -->|Bearer| Tool[MCP tool<br/>chain = alice → claude-code → github-tool]
 ```
 

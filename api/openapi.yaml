@@ -916,6 +916,14 @@ paths:
         validators refuse the output. Its TTL is capped at the subject
         token's remaining lifetime.
 
+        The actor token must carry a token-exchange audience
+        (`--token-exchange-audience`, default `omega-internal`, or the
+        issuer URL), and under `--require-auth` its `sub` must be the
+        mTLS caller. The subject token must carry one too unless the
+        actor already holds it. A subject token with `scope` bounds the
+        output's: an empty `scope` inherits it, and a wider one is
+        refused.
+
         When the server is started with token-exchange policy
         enforcement enabled, the request is also evaluated through
         Cedar with `action: token.exchange` before issuance; the

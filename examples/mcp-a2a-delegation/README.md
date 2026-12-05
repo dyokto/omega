@@ -122,6 +122,8 @@ handler from each request:
 | `principal.acting_for`       | the chain root (= the original human or service)                   |
 | `context.delegation_depth`   | number of `act` nesting levels (1 for hop 1, 2 for hop 2)          |
 | `context.requested_audience` | the `audience` array in the request body                           |
+| `context.subject_audience`   | the `aud` of the subject token                                     |
+| `context.subject_scope`      | the `scope` of the subject token, `""` when it has none            |
 
 The sample policy is intentionally narrow (it pins on alice's exact
 SPIFFE ID) so the demo's negative case lands in default-deny without

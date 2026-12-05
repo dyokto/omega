@@ -47,7 +47,7 @@ func TestTokenExchangeSelfExchangeKeepsDelegatedCertBinding(t *testing.T) {
 	human := "spiffe://omega.local/humans/alice"
 	mint := func(id string, extra map[string]any) string {
 		t.Helper()
-		s, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(id), []string{"x"}, 10*time.Minute, extra)
+		s, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(id), []string{"omega-internal"}, 10*time.Minute, extra)
 		if err != nil {
 			t.Fatalf("mint %s: %v", id, err)
 		}
@@ -86,5 +86,53 @@ func TestTokenExchangeSelfExchangeKeepsDelegatedCertBinding(t *testing.T) {
 	}
 	if cnf, _ := claims["cnf"].(map[string]any); cnf["x5t#S256"] != thumb {
 		t.Fatalf("self-exchange dropped the cert binding: cnf = %v", claims["cnf"])
+	}
+}
+
+// Under --require-auth the actor token must be the caller's own, and
+// both inputs must carry a token-exchange audience unless the actor
+// holds the subject token.
+func TestTokenExchangeBindsInputsToTheCaller(t *testing.T) {
+	tca := newTestCA(t)
+	env := newJAGEnvWith(t, permitIDJAG, tca)
+	agentCert := tca.issue(t, "agent", jagAgent, nil)
+	client := clientWith(tca, &agentCert)
+	human := "spiffe://omega.local/humans/alice"
+	other := "spiffe://omega.local/agents/other"
+	mint := func(id string, aud ...string) string {
+		t.Helper()
+		s, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(id), aud, 10*time.Minute, nil)
+		if err != nil {
+			t.Fatalf("mint %s: %v", id, err)
+		}
+		return s.Token
+	}
+	req := func(subject, actor, requested string) api.TokenExchangeRequest {
+		return api.TokenExchangeRequest{
+			GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
+			SubjectToken:      subject,
+			SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
+			ActorToken:        actor,
+			ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
+			RequestedSPIFFEID: requested,
+			Audience:          []string{"tool"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		req  api.TokenExchangeRequest
+		want int
+	}{
+		{"ok", req(mint(human, "omega-internal"), mint(jagAgent, "omega-internal"), jagAgent), http.StatusOK},
+		{"actor token of another workload", req(mint(human, "omega-internal"), mint(other, "omega-internal"), other), http.StatusForbidden},
+		{"actor token for another audience", req(mint(human, "omega-internal"), mint(jagAgent, "tool"), jagAgent), http.StatusBadRequest},
+		{"subject token received for another audience", req(mint(human, "tool"), mint(jagAgent, "omega-internal"), jagAgent), http.StatusBadRequest},
+		{"own subject token for another audience", req(mint(jagAgent, "tool"), mint(jagAgent, "omega-internal"), jagAgent), http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, out := postExchangeWith(t, client, env.srv.URL, tc.req); code != tc.want {
+				t.Errorf("got %d %v, want %d", code, out, tc.want)
+			}
+		})
 	}
 }
