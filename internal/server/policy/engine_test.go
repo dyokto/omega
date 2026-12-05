@@ -230,3 +230,67 @@ func TestEvaluateRejectsFractionalSubjectProperty(t *testing.T) {
 		t.Fatal("expected error for fractional subject property")
 	}
 }
+
+// An AuthZEN PEP sends nested objects, such as visado's
+// context.principal = {type, id} for the user an agent acts for. Cedar
+// must see them as records so a policy can read their attributes.
+func TestEvaluateNestedContextObjectIsARecord(t *testing.T) {
+	dir := writePolicies(t, map[string]string{
+		"p.cedar": `permit (principal, action == Action::"GET", resource) when {
+  context.principal.type == "user" &&
+  context.principal.id == "spiffe://omega.local/humans/alice" &&
+  context.chain.depth == 1
+};`,
+	})
+	e := policy.New()
+	if err := e.LoadDir(dir); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	eval := func(id string) bool {
+		t.Helper()
+		resp, err := e.Evaluate(policy.EvalRequest{
+			Subject:  policy.Entity{Type: "client", ID: "spiffe://omega.local/agents/planner"},
+			Action:   policy.Action{Name: "GET"},
+			Resource: policy.Entity{Type: "HttpPath", ID: "/x"},
+			Context: map[string]any{
+				"principal": map[string]any{"type": "user", "id": id},
+				"chain":     map[string]any{"depth": 1.0, "profile": "rfc8693-act"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("evaluate: %v", err)
+		}
+		return resp.Decision
+	}
+	if !eval("spiffe://omega.local/humans/alice") {
+		t.Error("context.principal.id must be readable as a record attribute")
+	}
+	if eval("spiffe://omega.local/humans/bob") {
+		t.Error("a different principal must be denied")
+	}
+}
+
+// A null inside a nested object drops the whole top-level key, as it does
+// for a null at any depth, so a policy that reads the object errors and
+// denies instead of comparing a stand-in value.
+func TestEvaluateNestedContextNullDropsKey(t *testing.T) {
+	dir := writePolicies(t, map[string]string{
+		"p.cedar": `permit (principal, action == Action::"GET", resource) when { context.principal.type == "user" };`,
+	})
+	e := policy.New()
+	if err := e.LoadDir(dir); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	resp, err := e.Evaluate(policy.EvalRequest{
+		Subject:  policy.Entity{Type: "client", ID: "planner"},
+		Action:   policy.Action{Name: "GET"},
+		Resource: policy.Entity{Type: "HttpPath", ID: "/x"},
+		Context:  map[string]any{"principal": map[string]any{"type": "user", "id": nil}},
+	})
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if resp.Decision {
+		t.Error("a nested null must not leave a partial record behind")
+	}
+}

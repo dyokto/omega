@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: a nested object in AuthZEN `context` or in subject / resource `properties` reaches Cedar as a record** (#274). It used to arrive as its JSON text, so `context.principal.id` was an error and a policy could only match the object with `like`. Policies that matched that text must read the attributes instead.
+
 ## [0.16.0] - 2026-12-06
 
 Delegated tokens follow RFC 8693 and RFC 9068 (breaking), token exchange binds its inputs (GHSA-c34v-4rgf-cccp), and the project moves to `github.com/dyokto/omega`.
