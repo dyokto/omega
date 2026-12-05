@@ -647,6 +647,10 @@ func valueOf(v any) (cedar.Value, error) {
 			vals = append(vals, val)
 		}
 		return cedar.NewSet(vals...), nil
+	case map[string]any:
+		// A nested AuthZEN object is a Cedar record, so a policy can read
+		// its attributes (context.principal.id).
+		return recordFromMap(x)
 	default:
 		raw, _ := json.Marshal(x)
 		return cedar.String(string(raw)), nil
