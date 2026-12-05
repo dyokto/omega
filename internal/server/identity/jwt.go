@@ -38,7 +38,9 @@ func typOf(parsed *jwt.JSONWebToken) string {
 // CheckJWTSVIDType enforces the SPIFFE JWT-SVID spec §3.1: `typ`, when
 // present, is JWT or JOSE. This is what keeps a delegated access token
 // (`at+jwt`, whose `sub` is the principal, not the presenter) from being
-// accepted as a JWT-SVID for that principal.
+// accepted as a JWT-SVID for that principal by Omega's validators.
+// Other consumers of the JWT bundle need the same check; go-spiffe's
+// jwtsvid package makes it.
 func CheckJWTSVIDType(parsed *jwt.JSONWebToken) error {
 	switch typ := typOf(parsed); typ {
 	case "", "JWT", "JOSE":
@@ -48,10 +50,11 @@ func CheckJWTSVIDType(parsed *jwt.JSONWebToken) error {
 	}
 }
 
-// isAccessTokenType reports whether typ names an RFC 9068 access token
+// IsAccessTokenType reports whether typ names an RFC 9068 access token
 // (§4: "at+jwt", or the full media type "application/at+jwt").
-func isAccessTokenType(typ string) bool {
-	return strings.EqualFold(typ, AccessTokenType) || strings.EqualFold(typ, "application/"+AccessTokenType)
+func IsAccessTokenType(typ string) bool {
+	t := strings.ToLower(strings.TrimSpace(typ))
+	return strings.TrimPrefix(t, "application/") == AccessTokenType
 }
 
 // JWTSVID is a signed SPIFFE JWT-SVID with metadata useful for callers.
@@ -78,7 +81,8 @@ func (a *localAuthority) IssueJWTSVID(id spiffeid.ID, audience []string, ttl tim
 
 // IssueAccessToken signs an RFC 9068 JWT access token whose `sub` is
 // id. Omega issues delegated tokens this way (ADR 0024): the JOSE
-// `typ` is `at+jwt`, so no JWT-SVID validator accepts the token as an
+// `typ` is `at+jwt`, so a JWT-SVID validator that follows JWT-SVID §3.1
+// does not accept the token as an
 // SVID for id, and `iss` is always set, to the issuer URL or, without
 // one, to the trust domain's SPIFFE ID. ttl and audience follow
 // IssueJWTSVID.
@@ -278,7 +282,7 @@ func (a *localAuthority) ParseJWTSVIDClaims(token string) (spiffeid.ID, map[stri
 // `at+jwt` and returns the principal in `sub` with the raw claims.
 func (a *localAuthority) ParseAccessTokenClaims(token string) (spiffeid.ID, map[string]any, error) {
 	return a.parseClaims(token, func(parsed *jwt.JSONWebToken) error {
-		if typ := typOf(parsed); !isAccessTokenType(typ) {
+		if typ := typOf(parsed); !IsAccessTokenType(typ) {
 			return fmt.Errorf("jwt typ %q is not %q", typ, AccessTokenType)
 		}
 		return nil

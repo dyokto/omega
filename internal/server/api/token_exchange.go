@@ -14,7 +14,6 @@ import (
 
 	"github.com/dyokto/omega/internal/server/identity"
 	"github.com/dyokto/omega/internal/server/metrics"
-	"github.com/dyokto/omega/internal/server/oidc"
 	"github.com/dyokto/omega/internal/server/policy"
 	"github.com/dyokto/omega/internal/server/storage"
 )
@@ -309,7 +308,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 // which, since only a delegated token's act names prior actors.
 func (s *Server) parseSubjectToken(token string) (id spiffeid.ID, claims map[string]any, delegated bool, err error) {
 	if parsed, perr := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256}); perr == nil && len(parsed.Headers) > 0 {
-		if typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string); oidc.TypMatches(typ, identity.AccessTokenType) {
+		if typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string); identity.IsAccessTokenType(typ) {
 			id, claims, err = s.ca.ParseAccessTokenClaims(token)
 			return id, claims, true, err
 		}
