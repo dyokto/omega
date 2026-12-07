@@ -377,7 +377,7 @@ jobs:
 
       - name: install cosign
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Bind the keyless signature to the immutable digest, not the
       # mutable tag, so a later overwrite of the tag does not silently
@@ -492,7 +492,7 @@ jobs:
       # downstream verifiers can `cosign verify-blob` after
       # `helm pull`.
       - name: install cosign
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: sign chart and upload bundle to GH release
         env:
