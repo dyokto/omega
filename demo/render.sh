@@ -3,8 +3,8 @@
 #   demo/demo-dark.gif   shown when GitHub is in dark mode
 #   demo/demo-light.gif  shown otherwise
 #
-# Needs vhs v0.12.1 (and its ttyd, ffmpeg and Chrome). gifsicle is used when
-# present to shrink the GIFs losslessly. Copied from dyokto/.github demo-kit;
+# Needs vhs v2.0.0 and ffmpeg. gifsicle is used when present to shrink the
+# GIFs losslessly. Copied from dyokto/.github demo-kit;
 # change this repository's demo in demo/demo.tape and demo/setup.sh only.
 #
 #   demo/render.sh          both themes
@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-want_vhs=v0.12.1
+want_vhs=v2.0.0
 command -v vhs >/dev/null || { echo "render.sh: vhs not found (want $want_vhs)" >&2; exit 1; }
 have_vhs=$(vhs --version | awk '{print $3}')
 if [ "$have_vhs" != "$want_vhs" ]; then
