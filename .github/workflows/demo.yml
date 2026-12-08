@@ -31,12 +31,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # Installs vhs with ttyd, ffmpeg and JetBrains Mono. Pinned to the vhs
-      # the demos are written for; vhs v2 drops ttyd and Chrome and needs
-      # vhs-action v3.
+      # vhs-action v3 installs VHS v2+, which renders without ttyd or Chrome.
       - uses: charmbracelet/vhs-action@0aaf74bab0f8f2acdeb31659800925cce8923073 # v3.0.0
         with:
-          version: v0.12.1
+          version: v2.0.0
       - name: Install gifsicle
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gifsicle
       - name: Render

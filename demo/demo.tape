@@ -1,4 +1,4 @@
-# The README demo. Render with demo/render.sh (vhs v0.12.1); the theme and
+# The README demo. Render with demo/render.sh (vhs v2.0.0); the theme and
 # shared settings come from demo/style/. Set lines go first: vhs ignores a
 # Set that comes after any other command.
 Require go
