@@ -14,11 +14,31 @@ Omega issues or consumes SPIFFE identities, decides what each one may do with an
   <img alt="An AuthZEN evaluation asks whether spiffe://omega.local/media/web may read doc-1, and the node agent's local PDP allows it under the file policy. A root admin stores a Cedar forbid with omega policy apply; on its next sync the agent denies the same request and names api/block-media-web::policy0 as the reason" src="demo/demo-light.gif" width="800">
 </picture>
 
+## Try it
+
+Needs Go 1.26.11 or later and `curl`. Build the binary, start the control plane with the example policy (any workload in the domain `media` may read), create that domain, and ask whether a workload in it may read a document:
+
+```sh
+git clone https://github.com/dyokto/omega
+cd omega
+make build
+bin/omega server --data-dir "$(mktemp -d)" --policy-dir examples/local-pdp/policies &
+curl -s --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+curl -sS -X POST http://127.0.0.1:8080/v1/domains \
+  -H 'Content-Type: application/json' -d '{"name":"media"}'
+curl -sS -X POST http://127.0.0.1:8080/access/v1/evaluation \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"Spiffe","id":"spiffe://omega.local/media/web"},"action":{"name":"read"},"resource":{"type":"Doc","id":"news-1"}}'
+# {"decision":true,"context":{"reasons":["media-may-read"]},"reasons":["media-may-read"]}
+```
+
+The [quick start](docs/quickstart.md) explains each step, shows the same request denied before the domain exists, and issues an X.509-SVID. Stop the server with `kill %1`. Docs site: <https://dyokto.github.io/omega/>.
+
 ## Why
 
 SPIFFE and SPIRE are the standard for workload identity, but they stop at issuance; authorization is out of their scope. AuthZEN 1.0 became a Final Specification on 2026-01-12 and there are many PDPs (Aserto, AVP, Axiomatics, Cerbos, EmpowerID, OpenFGA, Permit.io, PingAuthorize, PlainID, SGNL, Topaz, WSO2 and others), but none of them is also the identity provider for the subjects it decides about. Omega puts the two together: the SPIFFE ID is the AuthZEN subject.
 
-Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare, MongoDB, StrongDM and AWS Bedrock AgentCore; Omega uses it as the default PDP. Omega stays Apache-2.0 with no CLA, and ships an admin dashboard (`ui/`), which open-source workload identity tools have mostly lacked.
+Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare, MongoDB, StrongDM and AWS Bedrock AgentCore; Omega uses it as the default PDP. Omega stays Apache-2.0 with no CLA, and ships an admin dashboard (`ui/`).
 
 ## What it does
 
@@ -50,11 +70,7 @@ One binary runs every role: `omega server`, `omega agent`, `omega operator`, and
 
 All three are evaluated by the same Cedar policies and recorded in the same log.
 
-## Quickstart
-
-The [quick start](docs/quickstart.md) runs the binary on its own, shows an AuthZEN evaluation denied and then permitted, and issues an X.509-SVID. Docs site: <https://dyokto.github.io/omega/>.
-
-The full stack in containers:
+## Full stack in containers
 
 ```bash
 git clone https://github.com/dyokto/omega
