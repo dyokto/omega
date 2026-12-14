@@ -151,16 +151,22 @@ open CA. This is the threat the startup warning names.
   to unauthenticated callers are attested instead: `POST
   /v1/attest/k8s` verifies a projected ServiceAccount token against
   the Kubernetes `TokenReview` API and derives the SPIFFE ID from the
-  verified claims rather than from the request.
+  verified claims rather than from the request, and `POST
+  /v1/attest/join-token` redeems a single-use token that only a
+  `--domain-root-admin` can create, for the SPIFFE ID the admin named
+  ([ADR 0025](adr/0025-join-token-attestor.md)).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega
   prints a warning at startup in that configuration. Reaching the
   listener is therefore part of the trust boundary until the flag is
-  set; bind to loopback or a private network in the meantime.
+  set; bind to loopback or a private network in the meantime. A join
+  token is a bearer credential until it is redeemed or expires (at
+  most 24 hours, 10 minutes by default): whoever presents it first
+  gets its identity.
 - Out-of-tree mitigation: restrict who can reach `--http-addr` at the
   network layer (NetworkPolicy, security group, mesh authorization).
-- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
+- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/join-token` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
 
 ### S4: Obtaining another workload's identity through the SPIFFE CSI driver
 
