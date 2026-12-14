@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Security
+
+- **Raised the Go requirement to 1.26.12 and `golang.org/x/net` to v0.64.0** for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `x/net`, and GO-2026-7037 and GO-2026-7039 in `mime/multipart`.
+
 ## [0.17.0] - 2026-12-06
 
 Nested AuthZEN objects reach Cedar as records (breaking).
