@@ -39,10 +39,24 @@ const MinRemaining = time.Minute
 
 // Load returns the leaf of the key pair in certFile and keyFile if the
 // pair loads and the leaf is valid for at least MinRemaining more.
+//
+// A write is interrupted between the new key and the new certificate
+// leaves the old certificate beside the new key; the old key is then in
+// keyFile+".prev", and Load puts it back.
 func Load(certFile, keyFile string, now time.Time) (*x509.Certificate, error) {
 	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return nil, err
+		prev, perr := tls.LoadX509KeyPair(certFile, keyFile+prevSuffix)
+		if perr != nil {
+			return nil, err
+		}
+		if err := os.Rename(keyFile+prevSuffix, keyFile); err != nil {
+			return nil, err
+		}
+		if err := syncDir(keyFile); err != nil {
+			return nil, err
+		}
+		pair = prev
 	}
 	leaf := pair.Leaf
 	if leaf == nil {
@@ -126,14 +140,39 @@ func request(ctx context.Context, client *http.Client, url string, body func(csr
 		return nil, err
 	}
 	// The key first: until the certificate follows, the pair does not
-	// match and the transport keeps serving the one it last loaded.
+	// match and the transport keeps serving the one it last loaded. The
+	// old key is kept beside it until then, so a crash in between leaves
+	// a pair Load can restore.
+	if old, err := os.ReadFile(keyFile); err == nil {
+		if err := writeFile(keyFile+prevSuffix, old); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := writeFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})); err != nil {
 		return nil, err
 	}
 	if err := writeFile(certFile, []byte(issued.SVID)); err != nil {
 		return nil, err
 	}
+	if err := os.Remove(keyFile + prevSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	return leaf, nil
+}
+
+// prevSuffix names the key kept while a new pair is being written.
+const prevSuffix = ".prev"
+
+// syncDir makes a rename in path's directory durable.
+func syncDir(path string) error {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // writeFile replaces path atomically, readable by the owner only.
@@ -158,7 +197,10 @@ func writeFile(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(path)
 }
 
 // RenewAt is when an SVID is renewed: halfway through its validity, as

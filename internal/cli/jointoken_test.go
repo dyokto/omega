@@ -41,7 +41,7 @@ func TestJoinTokenEnrolment(t *testing.T) {
 		t.Fatal(err)
 	}
 	const root, node = "spiffe://omega.local/platform/root", "spiffe://omega.local/nodes/n1"
-	srv := httptest.NewUnstartedServer(api.NewServer(store, ca, policy.New()).WithRequireAuth(true).WithDomainRootAdmins([]string{root}).Handler())
+	srv := httptest.NewUnstartedServer(api.NewServer(store, ca, policy.New()).WithRequireAuth(true).WithDomainRootAdmins([]string{root}).WithJoinTokenIDPrefixes([]string{"spiffe://omega.local/nodes/"}).Handler())
 	clientCAs := x509.NewCertPool()
 	clientCAs.AppendCertsFromPEM(ca.BundlePEM())
 	// Optional client certificates (ADR 0012): the enrolment path is
@@ -163,4 +163,70 @@ func writeSVID(t *testing.T, ca identity.Authority, id, dir string) (string, str
 		t.Fatal(err)
 	}
 	return certFile, keyFile
+}
+
+func TestParseJoinTokenPrefixes(t *testing.T) {
+	got, err := parseJoinTokenPrefixes([]string{"spiffe://omega.local/nodes/", " spiffe://omega.local/edge/a/ "}, "omega.local")
+	if err != nil || len(got) != 2 || got[0] != "spiffe://omega.local/nodes/" || got[1] != "spiffe://omega.local/edge/a/" {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, bad := range []string{"spiffe://omega.local/nodes", "spiffe://omega.local/", "spiffe://other.example/nodes/", "https://omega.local/nodes/", "spiffe://omega.local//"} {
+		if _, err := parseJoinTokenPrefixes([]string{bad}, "omega.local"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestReadJoinToken(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "token")
+	if err := os.WriteFile(file, []byte(" tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flag, file, want string
+		ok               bool
+	}{
+		{"", "", "", true},
+		{"tok", "", "tok", true},
+		{"", file, "tok", true},
+		{"tok", file, "", false},
+		{"", empty, "", false},
+		{"", filepath.Join(dir, "missing"), "", false},
+	} {
+		got, err := readJoinToken(tc.flag, tc.file)
+		if (err == nil) != tc.ok || got != tc.want {
+			t.Errorf("readJoinToken(%q, %q) = %q, %v", tc.flag, tc.file, got, err)
+		}
+	}
+}
+
+// A flag mistake the agent can find on its own must not spend the token.
+func TestAgentChecksFlagsBeforeRedeeming(t *testing.T) {
+	var hits int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	common := []string{"--server", srv.URL, "--map", "uid=1000,id=spiffe://omega.local/w", "--join-token", "tok",
+		"--client-cert", filepath.Join(dir, "a.pem"), "--client-key", filepath.Join(dir, "a.key")}
+	for name, extra := range map[string][]string{
+		"bundle key without local pdp": {"--policy-bundle-key", "k.pem"},
+		"local pdp without bundle key": {"--local-pdp-addr", "127.0.0.1:0"},
+		"local pdp without server ca":  {"--local-pdp-addr", "127.0.0.1:0", "--insecure-unsigned-policy-bundles"},
+		"token twice":                  {"--join-token-file", filepath.Join(dir, "missing")},
+	} {
+		if _, err := runCmd(t, newAgentCommand(), append(common, extra...)...); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the control plane was called %d times before the flags were checked", hits)
+	}
 }

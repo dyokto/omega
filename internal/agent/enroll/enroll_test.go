@@ -248,3 +248,58 @@ func TestKeepRenewsBeforeExpiry(t *testing.T) {
 		t.Fatalf("the files hold no renewed SVID: %v", err)
 	}
 }
+
+// A crash between writing the new key and the new certificate leaves
+// the old certificate beside the new key; Load restores the old key.
+func TestLoadRestoresTheKeptKey(t *testing.T) {
+	f, srv := newFakeCP(t, time.Hour)
+	certFile, keyFile := files(t)
+	leaf, err := enroll.Redeem(t.Context(), srv.Client(), srv.URL, f.token, certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keyFile + ".prev"); !os.IsNotExist(err) {
+		t.Fatalf("no .prev should be left after a complete write: %v", err)
+	}
+	old, _ := os.ReadFile(keyFile)
+	if err := os.WriteFile(keyFile+".prev", old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	kd, _ := x509.MarshalECPrivateKey(other)
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := enroll.Load(certFile, keyFile, time.Now())
+	if err != nil || !got.Equal(leaf) {
+		t.Fatalf("Load after an interrupted write: %v", err)
+	}
+	if now, _ := os.ReadFile(keyFile); string(now) != string(old) {
+		t.Fatal("the kept key was not put back")
+	}
+	if _, err := os.Stat(keyFile + ".prev"); !os.IsNotExist(err) {
+		t.Fatalf(".prev left behind: %v", err)
+	}
+	// With no kept key, a mismatched pair is an error.
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enroll.Load(certFile, keyFile, time.Now()); err == nil {
+		t.Fatal("a mismatched pair must not load")
+	}
+}
+
+func TestRedeemReportsWriteFailures(t *testing.T) {
+	dir := t.TempDir()
+	for name, paths := range map[string][2]string{
+		"no such directory": {filepath.Join(dir, "missing", "a.pem"), filepath.Join(dir, "missing", "a.key")},
+		"key is a directory": {filepath.Join(dir, "a.pem"), dir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, srv := newFakeCP(t, time.Hour)
+			if _, err := enroll.Redeem(t.Context(), srv.Client(), srv.URL, f.token, paths[0], paths[1]); err == nil {
+				t.Fatal("want an error")
+			}
+		})
+	}
+}

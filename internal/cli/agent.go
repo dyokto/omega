@@ -56,6 +56,7 @@ func newAgentCommand() *cobra.Command {
 		k8sNode         string
 		kubeconfig      string
 		joinToken       string
+		joinTokenFile   string
 	)
 
 	cmd := &cobra.Command{
@@ -74,7 +75,7 @@ cgroup, looks the pod up in kube-apiserver and renders
 --k8s-workload-svid-template. It is meant for development and
 evaluation, not as a production workload attestor.
 
-With --join-token the agent gets its own SVID, the one it presents to
+With --join-token (or --join-token-file) the agent gets its own SVID, the one it presents to
 the control plane, by redeeming a single-use token from
 'omega join-token create'. The SVID is written to --client-cert and
 --client-key and renewed there before it expires.`,
@@ -113,21 +114,8 @@ the control plane, by redeeming a single-use token from
 				_ = shutdownTracing(flushCtx)
 			}()
 
-			var pdpFailed chan error
-			var agentSVID *x509.Certificate
-			if joinToken != "" {
-				if agentSVID, err = enrollAgent(ctx, serverURL, serverCA, clientCert, clientKey, joinToken); err != nil {
-					return err
-				}
-			}
-			transport, err := controlPlaneTransport(serverURL, serverCA, clientCert, clientKey)
-			if err != nil {
-				return err
-			}
-			if agentSVID != nil {
-				go enroll.Keep(ctx, &http.Client{Transport: transport, Timeout: 10 * time.Second}, serverURL, agentSVID, clientCert, clientKey, 10*time.Second)
-			}
-
+			// Every check that needs no network comes before the join
+			// token is redeemed, so a flag mistake does not spend it.
 			if bundleKey != "" && pdpAddr == "" {
 				return errors.New("--policy-bundle-key verifies the local PDP's bundles; it needs --local-pdp-addr")
 			}
@@ -140,19 +128,40 @@ the control plane, by redeeming a single-use token from
 				}
 				fmt.Fprintln(os.Stderr, "omega agent: WARN --insecure-unsigned-policy-bundles: bundles are trusted on TLS alone, even if the control plane signs them (ADR 0018)")
 			}
+			var verifyKey *ecdsa.PublicKey
 			if pdpAddr != "" {
 				if err := checkLocalPDP(pdpAddr, pdpRemote, serverURL, serverCA, clientCert); err != nil {
 					return err
 				}
-				td, err := trustDomainOfCert(clientCert)
-				if err != nil {
-					return err
-				}
-				var verifyKey *ecdsa.PublicKey
 				if bundleKey != "" {
 					if verifyKey, err = loadBundleVerifyKey(bundleKey); err != nil {
 						return err
 					}
+				}
+			}
+			token, err := readJoinToken(joinToken, joinTokenFile)
+			if err != nil {
+				return err
+			}
+
+			var pdpFailed chan error
+			var agentSVID *x509.Certificate
+			if token != "" {
+				if agentSVID, err = enrollAgent(ctx, serverURL, serverCA, clientCert, clientKey, token); err != nil {
+					return err
+				}
+			}
+			transport, err := controlPlaneTransport(serverURL, serverCA, clientCert, clientKey)
+			if err != nil {
+				return err
+			}
+			if agentSVID != nil {
+				go enroll.Keep(ctx, &http.Client{Transport: transport, Timeout: 10 * time.Second}, serverURL, agentSVID, clientCert, clientKey, 10*time.Second)
+			}
+			if pdpAddr != "" {
+				td, err := trustDomainOfCert(clientCert)
+				if err != nil {
+					return err
 				}
 				pdp := localpdp.New(localpdp.Config{
 					ServerURL: serverURL, SyncInterval: pdpSync, MaxAge: pdpMaxAge, BufferSize: pdpBuffer, TrustDomain: td, BundleKey: verifyKey, SpoolPath: spoolPath,
@@ -227,6 +236,7 @@ the control plane, by redeeming a single-use token from
 	cmd.Flags().StringVar(&serverCA, "server-ca", "", "PEM bundle that verifies the control plane's TLS certificate (https --server). Empty uses the system roots.")
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "PEM client certificate (an X.509-SVID) the agent presents to the control plane; needed when the server runs with --require-auth")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "PEM private key for --client-cert")
+	cmd.Flags().StringVar(&joinTokenFile, "join-token-file", "", "file holding the join token, instead of --join-token, which shows the token in the process list until it is redeemed")
 	cmd.Flags().StringVar(&joinToken, "join-token", "", "a join token from 'omega join-token create': redeemed once for the agent's own SVID, which is written to --client-cert and --client-key and renewed there. Ignored while those files hold an unexpired SVID.")
 	cmd.Flags().StringVar(&pdpAddr, "local-pdp-addr", "", "serve an AuthZEN evaluation endpoint on this address (e.g. 127.0.0.1:8181), deciding locally from the control plane's policy bundle and shipping every decision to its audit chain. Empty disables it.")
 	cmd.Flags().DurationVar(&pdpSync, "policy-sync-interval", 10*time.Second, "how often the local PDP re-fetches the policy bundle")
@@ -295,6 +305,27 @@ func checkLocalPDP(addr string, allowRemote bool, serverURL, serverCA, clientCer
 		return fmt.Errorf("--local-pdp-addr %q is not a loopback address; pass --local-pdp-allow-remote to expose the unauthenticated endpoint", addr)
 	}
 	return nil
+}
+
+// readJoinToken returns the join token from --join-token or
+// --join-token-file (trimmed), or "" when neither is set.
+func readJoinToken(flag, file string) (string, error) {
+	switch {
+	case flag != "" && file != "":
+		return "", errors.New("--join-token and --join-token-file contradict each other")
+	case file == "":
+		return flag, nil
+	}
+	// #nosec G304 -- operator-supplied --join-token-file path.
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("read --join-token-file: %w", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("--join-token-file %s is empty", file)
+	}
+	return token, nil
 }
 
 // enrollAgent returns the agent's own SVID for --join-token: the one in
