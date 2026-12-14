@@ -272,14 +272,19 @@ func (s *Server) Handler() http.Handler {
 	handle("PATCH /scim/v2/{idp}/Groups/{id}", scim(s.scimPatchGroup))
 	handle("DELETE /scim/v2/{idp}/Groups/{id}", scim(s.scimDeleteGroup))
 	handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
-	// The attestation enrollment paths (POST /v1/attest/k8s and
-	// POST /v1/oidc/exchange) carry their own platform-rooted / external-
-	// IdP proof and are how a workload obtains its *first* SVID, so they
+	// The attestation enrollment paths (POST /v1/attest/k8s,
+	// POST /v1/attest/join-token and POST /v1/oidc/exchange) carry their
+	// own platform-rooted, server-issued or external-IdP proof and are
+	// how a workload obtains its *first* SVID, so they
 	// are gated by the leader check only, not by requireSPIFFEAuth -
 	// requiring an Omega client SVID here would break the bootstrap
 	// chicken-and-egg the trust-model design (#83) calls out. They derive
 	// identity from validated input, never a caller-asserted spiffe_id.
 	handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
+	handle("POST /v1/attest/join-token", issuingOnly(leaderOnly(s.attestJoinToken)))
+	// A join token is worth an SVID, so creating one is an issuance-side
+	// write: only a --domain-root-admin may under --require-auth.
+	handle("POST /v1/join-tokens", issuingOnly(gated(s.createJoinToken)))
 	handle("GET /v1/bundle", s.getBundle)
 	handle("GET /v1/spiffe-bundle", s.getSPIFFEBundle)
 	handle("POST /access/v1/evaluation", withRequestID(gated(fresh(s.evaluateAccess))))
