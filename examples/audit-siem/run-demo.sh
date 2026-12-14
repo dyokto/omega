@@ -97,4 +97,48 @@ if grep -q "bad signature" "$DEMO_DIR/receiver.log"; then
 	exit 1
 fi
 
-echo "[demo] success - signed audit batches delivered and verified"
+echo "[demo] verifying the audit chain"
+omega audit verify --server "http://127.0.0.1:$SERVER_PORT" >"$DEMO_DIR/verify.json"
+
+# Edit a forwarded deny in the database, as someone covering their
+# tracks would, then follow docs/audit.md: verify the stopped server's
+# database read-only, compare with the receiver's copy, and resume
+# verification after the recorded break.
+seq=$(python3 -c 'import json,sys
+for line in open(sys.argv[1]):
+    ev = json.loads(line)
+    if ev["decision"] == "deny":
+        print(ev["seq"]); break' "$DEMO_DIR/events.jsonl")
+echo "[demo] stopping the server and rewriting row $seq to allow"
+kill "$(cat "$DEMO_DIR/server.pid")"
+wait "$(cat "$DEMO_DIR/server.pid")" 2>/dev/null || true
+rm -f "$DEMO_DIR/server.pid"
+python3 -c 'import sqlite3,sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE audit_log SET decision = ? WHERE seq = ?", ("allow", int(sys.argv[2])))
+db.commit()' "$DEMO_DIR/server/omega.db" "$seq"
+
+rc=0
+omega audit verify --db "$DEMO_DIR/server/omega.db" >"$DEMO_DIR/broken.json" || rc=$?
+sed 's/^/  /' "$DEMO_DIR/broken.json"
+if [[ "$rc" -ne 1 ]]; then
+	echo "FAIL: omega audit verify exited $rc on an edited row, want 1" >&2
+	exit 1
+fi
+read -r bad reason hash < <(python3 -c 'import json,sys
+r = json.load(open(sys.argv[1]))
+row = [x for x in r["rows"] if x["seq"] == r["first_bad_seq"]][0]
+print(r["first_bad_seq"], r["reason"], row["hash"])' "$DEMO_DIR/broken.json")
+if [[ "$bad" != "$seq" || "$reason" != "hash" ]]; then
+	echo "FAIL: break reported at seq $bad ($reason), want $seq (hash)" >&2
+	exit 1
+fi
+if ! grep -q "\"seq\":$seq,.*\"decision\":\"deny\"" "$DEMO_DIR/events.jsonl"; then
+	echo "FAIL: the receiver lost the original row $seq" >&2
+	exit 1
+fi
+echo "[demo] break at seq $bad ($reason); the receiver still holds the original deny"
+omega audit verify --db "$DEMO_DIR/server/omega.db" --from-seq "$bad" --from-hash "$hash" >/dev/null
+echo "[demo] rows after the break verify from the recorded checkpoint"
+
+echo "[demo] success - signed audit batches delivered and verified, and an edited row located"
