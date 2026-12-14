@@ -12,7 +12,7 @@ release as features are ready rather than on a fixed cadence; see
 
 ## Now (next release, post-0.17.0)
 
-Nothing is committed yet. Sign-in to the UI and policy writes as the signed-in person, through `--ui-proxy` ([ADR 0023](docs/adr/0023-ui-proxy-acts-for-signed-in-people.md)), shipped in 0.14.0, with chart values and multi-replica sign-in in 0.15.0. 0.15.1 is a security fix for `null` values in AuthZEN requests, and 0.15.2 rebuilds on Go 1.27.4 for GO-2026-6859. 0.16.0 issues delegated tokens as RFC 9068 access tokens with RFC 8693 `act` ([ADR 0024](docs/adr/0024-delegated-tokens-are-access-tokens.md)). 0.17.0 passes nested AuthZEN objects to Cedar as records.
+Federation failover between a peer's bundle endpoints, for a trust domain served from several regions, is merged for the next release ([ADR 0025](docs/adr/0025-federation-endpoint-failover.md)). Sign-in to the UI and policy writes as the signed-in person, through `--ui-proxy` ([ADR 0023](docs/adr/0023-ui-proxy-acts-for-signed-in-people.md)), shipped in 0.14.0, with chart values and multi-replica sign-in in 0.15.0. 0.15.1 is a security fix for `null` values in AuthZEN requests, and 0.15.2 rebuilds on Go 1.27.4 for GO-2026-6859. 0.16.0 issues delegated tokens as RFC 9068 access tokens with RFC 8693 `act` ([ADR 0024](docs/adr/0024-delegated-tokens-are-access-tokens.md)). 0.17.0 passes nested AuthZEN objects to Cedar as records.
 
 ## Next (3-6 months)
 
