@@ -292,7 +292,7 @@ func TestLoadRestoresTheKeptKey(t *testing.T) {
 func TestRedeemReportsWriteFailures(t *testing.T) {
 	dir := t.TempDir()
 	for name, paths := range map[string][2]string{
-		"no such directory": {filepath.Join(dir, "missing", "a.pem"), filepath.Join(dir, "missing", "a.key")},
+		"no such directory":  {filepath.Join(dir, "missing", "a.pem"), filepath.Join(dir, "missing", "a.key")},
 		"key is a directory": {filepath.Join(dir, "a.pem"), dir},
 	} {
 		t.Run(name, func(t *testing.T) {
