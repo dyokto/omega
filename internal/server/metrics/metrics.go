@@ -80,6 +80,26 @@ var (
 		Name: "omega_domains_created_total",
 		Help: "Total domains created via the admin API.",
 	})
+
+	FederationFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "omega_federation_bundle_fetches_total",
+		Help: "Bundle fetches from federated peers' bundle endpoints, by trust domain, endpoint and result (ok / error).",
+	}, []string{"trust_domain", "endpoint", "result"})
+
+	FederationPeerEndpoint = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "omega_federation_peer_endpoint",
+		Help: "1 for the bundle endpoint the served bundle of a federated trust domain came from, 0 for its other configured endpoints.",
+	}, []string{"trust_domain", "endpoint"})
+
+	FederationPeerLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "omega_federation_peer_last_success_timestamp_seconds",
+		Help: "Unix time of the last bundle fetched from any endpoint of a federated trust domain.",
+	}, []string{"trust_domain"})
+
+	FederationPeerStale = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "omega_federation_peer_stale",
+		Help: "1 while no endpoint of a federated trust domain has answered within its refresh interval; the last bundle fetched is still served.",
+	}, []string{"trust_domain"})
 )
 
 func init() {
@@ -87,6 +107,7 @@ func init() {
 		BuildInfo, HTTPRequests, HTTPLatency,
 		SVIDIssued, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
 		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed,
+		FederationFetches, FederationPeerEndpoint, FederationPeerLastSuccess, FederationPeerStale,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
