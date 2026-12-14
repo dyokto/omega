@@ -142,7 +142,12 @@ func (s *Store) ChangePolicy(ctx context.Context, id string, change PolicyChange
 	if ev.Kind == "" {
 		return nil, AuditEvent{}, errors.New("policy change: audit kind is required")
 	}
+	// The audit row carries the same time as the policy row it records,
+	// so the chain alone gives created_at and updated_at.
 	now := time.Now().UTC()
+	if ev.Ts.IsZero() {
+		ev.Ts = now
+	}
 	switch {
 	case next == nil && cur == nil:
 		return nil, AuditEvent{}, ErrNotFound
