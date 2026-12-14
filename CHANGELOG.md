@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-14
+
+A security fix: Go 1.26.12 / 1.27.5 and `golang.org/x/net` v0.64.0 for GO-2026-7049, GO-2026-7051 and GO-2026-7052, plus a SCIM filter fix and the admission policy docs.
+
 ### Added
 
 - **Admission policy next to Omega** ([docs/admission.md](docs/admission.md), [`examples/admission`](examples/admission/)). Which decisions belong to Kyverno or Gatekeeper and which to Omega's AuthZEN PDP, with a Kyverno `ValidatingPolicy` that binds a cert-manager `Certificate`'s SPIFFE ID to its namespace, a Gatekeeper constraint that limits who mounts the agent's Workload API socket, and a demo that runs both with `kyverno test` and `gator verify`.
@@ -15,6 +19,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 ### Security
 
 - **Raised the Go requirement to 1.26.12 and `golang.org/x/net` to v0.64.0** for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `x/net`, and GO-2026-7037 and GO-2026-7039 in `mime/multipart`. The builder images move to `golang:1.27.5-alpine` so the published image is built with the fixed toolchain.
+
+### Fixed
+
+- **SCIM filter values follow JSON string rules** (#264, fixes #262). `filter` values and the `members[value eq "..."]` path were unquoted with Go escape rules, so valid JSON escapes such as `\/` and surrogate pairs were refused with `invalidFilter` and Go-only escapes such as `\x41` were accepted. They now decode as RFC 7644 §3.4.2.2 requires; a non-JSON escape in the members path is a 400 `invalidPath`.
 
 ## [0.17.0] - 2026-12-06
 
@@ -1088,7 +1096,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/dyokto/omega/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/dyokto/omega/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/dyokto/omega/compare/v0.15.2...v0.16.0
 [0.15.2]: https://github.com/kanywst/omega/compare/v0.15.1...v0.15.2
