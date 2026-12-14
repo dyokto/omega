@@ -25,6 +25,7 @@ A security fix: Go 1.26.12 / 1.27.5 and `golang.org/x/net` v0.64.0 for GO-2026-7
 ### Added
 
 - **Admission policy next to Omega** ([docs/admission.md](docs/admission.md), [`examples/admission`](examples/admission/)). Which decisions belong to Kyverno or Gatekeeper and which to Omega's AuthZEN PDP, with a Kyverno `ValidatingPolicy` that binds a cert-manager `Certificate`'s SPIFFE ID to its namespace, a Gatekeeper constraint that limits who mounts the agent's Workload API socket, and a demo that runs both with `kyverno test` and `gator verify`.
+- **`examples/id-jag-dex` redeems an ID-JAG issued by Dex**, built from a pinned commit because no Dex release issues ID-JAGs yet. CI runs it with the other examples, so interop with a real IdP stays checked. The `id-jag` example's client gains `--password` and `--connector-id` for it.
 
 ### Security
 
