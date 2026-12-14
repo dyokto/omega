@@ -9,11 +9,36 @@
 
 Omega issues or consumes SPIFFE identities, decides what each one may do with an AuthZEN 1.0 PDP backed by Cedar, and records every decision in a tamper-evident audit log. Services, people and AI agents go through the same policy engine and the same log.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="demo/demo-dark.gif">
+  <img alt="An AuthZEN evaluation asks whether spiffe://omega.local/media/web may read doc-1, and the node agent's local PDP allows it under the file policy. A root admin stores a Cedar forbid with omega policy apply; on its next sync the agent denies the same request and names api/block-media-web::policy0 as the reason" src="demo/demo-light.gif" width="800">
+</picture>
+
+## Try it
+
+Needs Go 1.26.12 or later and `curl`. Build the binary, start the control plane with the example policy (any workload in the domain `media` may read), create that domain, and ask whether a workload in it may read a document:
+
+```sh
+git clone https://github.com/dyokto/omega
+cd omega
+make build
+bin/omega server --data-dir "$(mktemp -d)" --policy-dir examples/local-pdp/policies &
+curl -s --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+curl -sS -X POST http://127.0.0.1:8080/v1/domains \
+  -H 'Content-Type: application/json' -d '{"name":"media"}'
+curl -sS -X POST http://127.0.0.1:8080/access/v1/evaluation \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":{"type":"Spiffe","id":"spiffe://omega.local/media/web"},"action":{"name":"read"},"resource":{"type":"Doc","id":"news-1"}}'
+# {"decision":true,"context":{"reasons":["media-may-read"]},"reasons":["media-may-read"]}
+```
+
+The [quick start](docs/quickstart.md) explains each step, shows the same request denied before the domain exists, and issues an X.509-SVID. Stop the server with `kill %1`. Docs site: <https://dyokto.github.io/omega/>.
+
 ## Why
 
 SPIFFE and SPIRE are the standard for workload identity, but they stop at issuance; authorization is out of their scope. AuthZEN 1.0 became a Final Specification on 2026-01-12 and there are many PDPs (Aserto, AVP, Axiomatics, Cerbos, EmpowerID, OpenFGA, Permit.io, PingAuthorize, PlainID, SGNL, Topaz, WSO2 and others), but none of them is also the identity provider for the subjects it decides about. Omega puts the two together: the SPIFFE ID is the AuthZEN subject.
 
-Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare, MongoDB, StrongDM and AWS Bedrock AgentCore; Omega uses it as the default PDP. Omega stays Apache-2.0 with no CLA, and ships an admin dashboard (`ui/`), which open-source workload identity tools have mostly lacked.
+Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare, MongoDB, StrongDM and AWS Bedrock AgentCore; Omega uses it as the default PDP. Omega stays Apache-2.0 with no CLA, and ships an admin dashboard (`ui/`).
 
 ## What it does
 
@@ -25,7 +50,7 @@ Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare
 | Domains | A tree of namespaces (`media` → `media.news`) whose admins run their own subtree; policies use `principal in Domain::"media"` | [domains.md](docs/domains.md) |
 | Groups | Groups owned by a domain, with memberships that can expire; policies use `principal in Group::"media:oncall"` | [groups.md](docs/groups.md) |
 | People | OIDC IdP federation, and users and groups pushed from an identity provider over SCIM 2.0 | [scim.md](docs/scim.md) |
-| AI agents | RFC 8693 token exchange with nested `act`, and the ID-JAG grant on `POST /oauth2/token`, optionally DPoP-bound | [id-jag.md](docs/id-jag.md) |
+| AI agents | RFC 8693 token exchange and the ID-JAG grant on `POST /oauth2/token`, issuing RFC 9068 access tokens with the person in `sub` and the agents in nested `act`, optionally DPoP-bound | [id-jag.md](docs/id-jag.md) |
 | Local decisions | The node agent decides from a synced copy of the policy, keeps working through a control-plane outage for a bounded time, and records every decision centrally | [local-pdp.md](docs/local-pdp.md) |
 | Federation | SPIFFE trust bundle exchange (`--federate-with`) | [conformance-spiffe.md](docs/conformance-spiffe.md) |
 | Audit | Hash-chained log with webhook and OTLP forwarding | [observability.md](docs/observability.md) |
@@ -41,11 +66,11 @@ One binary runs every role: `omega server`, `omega agent`, `omega operator`, and
 | --- | --- | --- | --- |
 | Service | X.509-SVID, JWT-SVID | mTLS, AuthZEN PDP | implemented |
 | Person | OIDC, SCIM-provisioned groups | OIDC federation, AuthZEN PDP | implemented |
-| AI agent | JWT-SVID with a delegation chain | RFC 8693 token exchange, ID-JAG grant, AuthZEN PDP | implemented; MCP / A2A as an example |
+| AI agent | JWT-SVID, plus an access token with a delegation chain | RFC 8693 token exchange, ID-JAG grant, AuthZEN PDP | implemented; MCP / A2A as an example |
 
 All three are evaluated by the same Cedar policies and recorded in the same log.
 
-## Quickstart
+## Full stack in containers
 
 ```bash
 git clone https://github.com/dyokto/omega
@@ -137,7 +162,7 @@ Section-by-section audits live at [docs/conformance-spiffe.md](docs/conformance-
 | Federation            | SPIFFE federation (trust bundle exchange)                      | implemented |
 | Token binding         | RFC 8705 (mTLS-bound)                                          | implemented |
 | OIDC discovery        | OpenID Connect Discovery 1.0 (for JWT-SVID consumers)          | implemented |
-| Token exchange        | RFC 8693 (nested `act`)                                        | implemented |
+| Token exchange        | RFC 8693 (nested `act`), RFC 9068 JWT access tokens            | implemented |
 | Agent authorization   | ID-JAG (draft-ietf-oauth-identity-assertion-authz-grant), RFC 9449 DPoP | implemented |
 | AI agent identity     | MCP (Anthropic), A2A (Google)                                  | example     |
 | Multi-domain identity | IETF WIMSE                                                     | tracked     |

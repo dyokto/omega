@@ -8,7 +8,30 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Security
+
+- **Raised the Go requirement to 1.26.12 and `golang.org/x/net` to v0.64.0** for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `x/net`, and GO-2026-7037 and GO-2026-7039 in `mime/multipart`. The builder images move to `golang:1.27.5-alpine` so the published image is built with the fixed toolchain.
+
+## [0.17.0] - 2026-12-06
+
+Nested AuthZEN objects reach Cedar as records (breaking).
+
 ### Changed
+
+- **Breaking: a nested object in AuthZEN `context` or in subject / resource `properties` reaches Cedar as a record** (#274). It used to arrive as its JSON text, so `context.principal.id` was an error and a policy could only match the object with `like`. Policies that matched that text must read the attributes instead.
+
+## [0.16.0] - 2026-12-06
+
+Delegated tokens follow RFC 8693 and RFC 9068 (breaking), token exchange binds its inputs (GHSA-c34v-4rgf-cccp), and the project moves to `github.com/dyokto/omega`.
+
+### Security
+
+- **Token exchange binds its inputs and no longer widens scope.** Any workload could exchange a delegated token it was only sent for its own audience, replay another workload's JWT-SVID as the actor token, and ask for more `scope` than the subject token carried, which also undid the narrowing of the ID-JAG grant. The actor token must now carry a `--token-exchange-audience` (default `omega-internal`; `--issuer-url` is always accepted) and, under `--require-auth`, be the mTLS caller's. The subject token must carry one too unless the actor already holds it. A subject token's `scope` bounds the output's. The policy gate's context gains `subject_audience` and `subject_scope`. Clients that minted exchange inputs for another audience, or chained an ID-JAG token straight to a sub-agent, now get 400; see [docs/id-jag.md](docs/id-jag.md#extending-the-chain). [GHSA-c34v-4rgf-cccp](https://github.com/dyokto/omega/security/advisories/GHSA-c34v-4rgf-cccp).
+
+### Changed
+
+- **Breaking: delegated tokens follow RFC 8693 §4.1 and RFC 9068** ([ADR 0024](docs/adr/0024-delegated-tokens-are-access-tokens.md), #269). `POST /v1/token/exchange` and the ID-JAG grant used to issue a JWT-SVID with the agent in `sub` and the user in `act.sub`, the reverse of the RFC, so an RFC-following PEP took the agent for the principal. They now issue a JWT access token with `typ: at+jwt`: `sub` is the user, the outermost `act.sub` is the agent acting now with earlier agents nested inside, and `client_id` is that agent. `iss` is always set. ID-JAG grant details move from `act` to an `id_jag` claim. Responses carry the user in `spiffe_id` and the agent in a new `client_id`; `issued_token_type` is `urn:ietf:params:oauth:token-type:access_token`. To chain exchanges, send the previous result with `subject_token_type` `urn:ietf:params:oauth:token-type:access_token`. Every JWT-SVID check now refuses a `typ` other than `JWT` or `JOSE` (JWT-SVID §3.1), so a delegated token cannot pass as the user's JWT-SVID, and resource servers that validated delegated tokens as JWT-SVIDs must parse them as access tokens. Cedar attributes for `token.exchange` and `token.id_jag` are unchanged, except for a person's JWT-SVID from `POST /v1/oidc/exchange` used as the subject: its IdP `act` no longer enters the chain, so `acting_for` is the person's SPIFFE ID instead of the raw IdP subject and `delegation_depth` is one lower. An OIDC relying party federated with `--issuer-url` must reject `typ: at+jwt`, since the exchange caller picks `aud`.
+- **An unbound token-exchange result is bound to a DPoP proof sent with the request**, as the ID-JAG grant already did; a bad proof is refused.
 
 - **Transferred to `github.com/dyokto/omega`.** The Go module path is now
   `github.com/dyokto/omega`; releases up to v0.15.2 stay resolvable under
@@ -1061,7 +1084,9 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/kanywst/omega/compare/v0.15.2...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/dyokto/omega/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/dyokto/omega/compare/v0.15.2...v0.16.0
 [0.15.2]: https://github.com/kanywst/omega/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/kanywst/omega/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/kanywst/omega/compare/v0.14.0...v0.15.0

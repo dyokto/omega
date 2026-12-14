@@ -1,10 +1,12 @@
 // tool-server is the MCP / A2A "tool" side of the delegation demo.
 // It exposes a single endpoint, GET /tool/issues, that requires a
-// Bearer JWT-SVID in the Authorization header. The token is verified
-// against the Omega control plane's JWKS (`/v1/jwt/bundle`), and the
-// flattened RFC 8693 act chain is returned in the response body so
-// the demo script can assert that the human principal is reachable
-// from the leaf agent identity.
+// Bearer delegated access token in the Authorization header: an RFC 9068
+// JWT access token (typ at+jwt) from Omega's token exchange. The token
+// is verified against the Omega control plane's JWKS (`/v1/jwt/bundle`).
+// Its `sub` is the human principal and its RFC 8693 §4.1 `act` claim
+// names the agent calling now, with the agents before it nested inside.
+// The tool returns both, plus the flattened chain, so the demo script
+// can assert that the human principal is reachable from the leaf agent.
 package main
 
 import (
@@ -49,7 +51,7 @@ func main() {
 			writeErr(w, http.StatusUnauthorized, "missing Bearer token")
 			return
 		}
-		sub, chain, err := ks.verify(token, *audience)
+		principal, caller, chain, err := ks.verify(token, *audience)
 		if err != nil {
 			writeErr(w, http.StatusUnauthorized, err.Error())
 			return
@@ -59,7 +61,8 @@ func main() {
 		// tool implementation here.
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":               true,
-			"caller_spiffe_id": sub,
+			"principal":        principal,
+			"caller_spiffe_id": caller,
 			"delegation_chain": chain,
 			"issues": []map[string]any{
 				{"id": 42, "title": "demo issue (echoed by tool-server)"},
@@ -167,56 +170,69 @@ func (k *keyStore) lookup(kid string) (*ecdsa.PublicKey, bool) {
 }
 
 // verify parses the token, verifies the ES256 signature against the
-// JWKS-resolved public key, checks audience and expiry, and returns
-// the sub claim plus the flattened root -> leaf delegation chain.
-func (k *keyStore) verify(token, audience string) (string, []string, error) {
+// JWKS-resolved public key, checks typ, audience and expiry, and
+// returns the principal (sub), the current caller (act.sub, which
+// Omega also puts in client_id) and the root -> leaf delegation chain.
+func (k *keyStore) verify(token, audience string) (principal, caller string, chain []string, err error) {
 	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
-		return "", nil, fmt.Errorf("parse jwt: %w", err)
+		return "", "", nil, fmt.Errorf("parse jwt: %w", err)
 	}
 	if len(parsed.Headers) == 0 {
-		return "", nil, errors.New("jwt: missing header")
+		return "", "", nil, errors.New("jwt: missing header")
+	}
+	// RFC 9068 §4: a resource server rejects a JWT that is not typed as
+	// an access token. This also keeps a plain JWT-SVID, whose sub is a
+	// workload acting for nobody, from passing as a delegated token.
+	typ, _ := parsed.Headers[0].ExtraHeaders[jose.HeaderType].(string)
+	if strings.TrimPrefix(strings.ToLower(typ), "application/") != "at+jwt" {
+		return "", "", nil, fmt.Errorf("jwt: typ %q is not at+jwt", typ)
 	}
 	kid := parsed.Headers[0].KeyID
 	pub, ok := k.lookup(kid)
 	if !ok {
 		// One re-fetch in case the CA was rotated since startup.
 		if err := k.refresh(); err != nil {
-			return "", nil, fmt.Errorf("refresh JWKS: %w", err)
+			return "", "", nil, fmt.Errorf("refresh JWKS: %w", err)
 		}
 		pub, ok = k.lookup(kid)
 		if !ok {
-			return "", nil, fmt.Errorf("unknown kid %q", kid)
+			return "", "", nil, fmt.Errorf("unknown kid %q", kid)
 		}
 	}
 
 	var raw map[string]any
 	if err := parsed.Claims(pub, &raw); err != nil {
-		return "", nil, fmt.Errorf("verify jwt: %w", err)
+		return "", "", nil, fmt.Errorf("verify jwt: %w", err)
 	}
 
 	var std jwt.Claims
 	if err := parsed.Claims(pub, &std); err != nil {
-		return "", nil, fmt.Errorf("verify std claims: %w", err)
+		return "", "", nil, fmt.Errorf("verify std claims: %w", err)
 	}
 	if err := std.ValidateWithLeeway(jwt.Expected{
 		AnyAudience: jwt.Audience{audience},
 		Time:        time.Now(),
 	}, 30*time.Second); err != nil {
-		return "", nil, fmt.Errorf("validate jwt: %w", err)
+		return "", "", nil, fmt.Errorf("validate jwt: %w", err)
 	}
 
-	sub, _ := raw["sub"].(string)
-	chain := []string{sub}
-	if act, ok := raw["act"].(map[string]any); ok {
-		chain = append(flattenAct(act), sub)
+	principal, _ = raw["sub"].(string)
+	act, _ := raw["act"].(map[string]any)
+	caller, _ = act["sub"].(string)
+	if principal == "" || caller == "" {
+		return "", "", nil, errors.New("jwt: a delegated token needs sub and act.sub")
 	}
-	return sub, chain, nil
+	if cid, _ := raw["client_id"].(string); cid != caller {
+		return "", "", nil, fmt.Errorf("jwt: client_id %q is not act.sub %q", cid, caller)
+	}
+	return principal, caller, append([]string{principal}, flattenAct(act)...), nil
 }
 
-// flattenAct walks the nested RFC 8693 act claim from outermost to
-// innermost and returns subjects in root -> leaf order (matching the
-// orientation Omega's TokenExchangeResponse.delegation_chain uses).
+// flattenAct walks the nested RFC 8693 act claim, whose outermost
+// entry is the current actor and whose innermost is the first, and
+// returns the actors first to current (matching the orientation of
+// Omega's TokenExchangeResponse.delegation_chain after its root).
 func flattenAct(act map[string]any) []string {
 	var stack []string
 	for cur := act; cur != nil; {

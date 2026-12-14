@@ -212,4 +212,14 @@ func (u *upstreamSource) IssueJWTSVID(spiffeid.ID, []string, time.Duration, map[
 	return nil, ErrIssuanceUnsupported
 }
 
+func (u *upstreamSource) IssueAccessToken(spiffeid.ID, []string, time.Duration, map[string]any) (*JWTSVID, error) {
+	return nil, ErrIssuanceUnsupported
+}
+
+// ParseAccessTokenClaims refuses: an upstream source issues nothing, so
+// there is no delegated access token of its own to parse.
+func (u *upstreamSource) ParseAccessTokenClaims(string) (spiffeid.ID, map[string]any, error) {
+	return spiffeid.ID{}, nil, ErrIssuanceUnsupported
+}
+
 func (u *upstreamSource) JWTKeyID() (string, error) { return "", ErrIssuanceUnsupported }

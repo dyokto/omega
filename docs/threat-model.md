@@ -350,9 +350,11 @@ own SVID and asks for a delegated token in someone else's name.
   `requested_spiffe_id == actor_token.sub` regardless of policy
   configuration. The optional Cedar gate
   (`WithEnforceTokenExchangePolicy`) layers further restrictions.
+- Under `--require-auth` the actor token's `sub` must be the mTLS caller. The actor token must carry a `--token-exchange-audience` (default `omega-internal`, plus `--issuer-url`), and so must the subject token unless the actor already holds it (its own JWT-SVID, or a delegated token whose `client_id` it is), so a party that received a token for its own audience cannot exchange it. A delegated subject's `scope` bounds the output's. The output's `aud` is still the caller's choice; the policy gate sees `subject_audience` and `subject_scope` to constrain it.
 - Residual risk: if the `actor_token` was issued by the same Omega
   server, this baseline holds. Cross-issuer delegation chains are
   not supported today.
+- Delegated tokens are `typ: at+jwt` with the principal in `sub` and the actor in `act.sub` and `client_id` ([ADR 0024](adr/0024-delegated-tokens-are-access-tokens.md)). Every JWT-SVID check refuses that `typ`, so a delegated token cannot serve as an actor token, a client assertion or a UI user token, nor pass as the principal's JWT-SVID at a verifier that enforces JWT-SVID §3.1. A verifier that ignores `typ` and `act` would still read the principal from `sub`. Because the caller picks the output `aud` and the token verifies against the keys OIDC discovery publishes for `--issuer-url`, an OIDC relying party federated with Omega must reject `typ: at+jwt`, or the `token.exchange` policy gate must restrict `requested_audience`.
 - Sender-constrained tokens: a subject or actor token carrying `cnf` is exchanged only with its proof of possession, a DPoP proof for `cnf.jkt` or the matching client certificate for `cnf.x5t#S256` ([ADR 0013](adr/0013-dpop-sender-constrained-tokens.md)).
 
 ### E3: Elevation of privilege via a forged or misdirected ID-JAG

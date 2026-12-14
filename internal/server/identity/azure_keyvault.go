@@ -77,6 +77,14 @@ func (a *azureKeyVaultAuthority) IssueJWTSVID(id spiffeid.ID, audience []string,
 	return a.local.IssueJWTSVID(id, audience, ttl, extraClaims)
 }
 
+func (a *azureKeyVaultAuthority) IssueAccessToken(id spiffeid.ID, audience []string, ttl time.Duration, extraClaims map[string]any) (*JWTSVID, error) {
+	return a.local.IssueAccessToken(id, audience, ttl, extraClaims)
+}
+
+func (a *azureKeyVaultAuthority) ParseAccessTokenClaims(token string) (spiffeid.ID, map[string]any, error) {
+	return a.local.ParseAccessTokenClaims(token)
+}
+
 func (a *azureKeyVaultAuthority) ValidateJWTSVID(token, audience string) (spiffeid.ID, error) {
 	return a.local.ValidateJWTSVID(token, audience)
 }

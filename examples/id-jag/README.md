@@ -1,4 +1,4 @@
-# ID-JAG: enterprise IdP grant → delegated JWT-SVID → MCP tool
+# ID-JAG: enterprise IdP grant → delegated access token → MCP tool
 
 An AI agent holds a user's SSO session at an enterprise IdP. It asks the IdP for an [ID-JAG](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/) (Identity Assertion JWT Authorization Grant) addressed to Omega, presents it at Omega's token endpoint authenticated by its own JWT-SVID, and calls an MCP tool with the delegated token it gets back. The tool sees the user at the root of the delegation chain.
 
@@ -16,7 +16,7 @@ It builds and starts three processes, then runs the agent:
 | --- | --- |
 | `idp/` | Stand-in enterprise IdP. Signs an ID token for the user and exchanges it (RFC 8693) for an ID-JAG whose `aud` is Omega's issuer and whose `client_id` is the agent's SPIFFE ID. |
 | `omega server --id-jag-idp ...` | Trusts that IdP for ID-JAGs, gates the grant with `policies/id-jag.cedar`, and audits it. Runs with `--id-jag-insecure-client-binding` because the demo has no mTLS. |
-| `../mcp-a2a-delegation/tool-server` | MCP tool that verifies the JWT-SVID against Omega's JWKS and echoes the delegation chain. |
+| `../mcp-a2a-delegation/tool-server` | MCP tool that verifies the delegated `at+jwt` token against Omega's JWKS and echoes the delegation chain. |
 
 ## Walkthrough
 

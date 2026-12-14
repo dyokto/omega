@@ -21,7 +21,7 @@ sequence() { curl -fsS "$CP/v1/spiffe-bundle" | field '["spiffe_sequence"]'; }
 kids() { curl -fsS "$CP/v1/jwt/bundle" | python3 -c 'import sys, json; print(",".join(sorted(k["kid"] for k in json.load(sys.stdin)["keys"])))'; }
 mint() { # [spiffe-id] -> a JWT-SVID from the current signing key
 	curl -fsS -X POST "$CP/v1/svid/jwt" -H 'Content-Type: application/json' \
-		-d "{\"spiffe_id\":\"${1:-spiffe://omega.local/web}\",\"audience\":[\"demo\"]}" | field '["token"]'
+		-d "{\"spiffe_id\":\"${1:-spiffe://omega.local/web}\",\"audience\":[\"omega-internal\"]}" | field '["token"]'
 }
 valid() { # subject token -> 200 when the server verifies it in a token exchange
 	curl -s -o "$DEMO_DIR/exchange.json" -w '%{http_code}' -X POST "$CP/v1/token/exchange" -H 'Content-Type: application/json' \

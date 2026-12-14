@@ -74,6 +74,7 @@ type OAuthTokenResponse struct {
 	Scope           string   `json:"scope,omitempty"`
 	Resource        []string `json:"resource"`
 	SPIFFEID        string   `json:"spiffe_id"`
+	ClientID        string   `json:"client_id"`
 	DelegationChain []string `json:"delegation_chain"`
 	KeyID           string   `json:"kid"`
 }
@@ -96,8 +97,9 @@ func writeOAuthErr(w http.ResponseWriter, e *oauthError) {
 }
 
 // oauthToken accepts an ID-JAG as an RFC 7523 jwt-bearer assertion from
-// a SPIFFE-authenticated client and issues the client a JWT-SVID whose
-// `act` names the asserted user, so /v1/token/exchange can extend it.
+// a SPIFFE-authenticated client and issues an RFC 9068 access token for
+// the asserted user with the client in `act` (ADR 0024), so
+// /v1/token/exchange can extend it.
 func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if s.idJAG == nil {
 		writeErr(w, http.StatusNotFound, errors.New("the ID-JAG grant is not configured on this server (start omega server with at least one --id-jag-idp)"))
@@ -261,14 +263,17 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		fail(newOAuthErr(http.StatusBadRequest, "invalid_grant", "assertion has expired"), "")
 		return
 	}
+	// ADR 0024: the token is about the user (`sub`) and issued to the
+	// client, which acts for the user (RFC 8693 §4.1 `act`, RFC 9068
+	// `client_id`). `id_jag` records the grant the user came from.
 	extra := map[string]any{
-		"act": map[string]any{
-			"sub":          user,
-			"kind":         "id-jag",
-			"idp":          claims.IDPName,
-			"upstream_iss": claims.Issuer,
-			"upstream_sub": claims.Subject,
-			"jti":          jti,
+		"act":       map[string]any{"sub": client},
+		"client_id": client,
+		"id_jag": map[string]any{
+			"idp": claims.IDPName,
+			"iss": claims.Issuer,
+			"sub": claims.Subject,
+			"jti": jti,
 		},
 	}
 	if scope != "" {
@@ -279,7 +284,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		extra["cnf"] = map[string]any{"jkt": proofJKT}
 		tokenType = "DPoP"
 	}
-	svid, err := s.ca.IssueJWTSVID(clientID, resources, ttl, extra)
+	svid, err := s.ca.IssueAccessToken(userID, resources, ttl, extra)
 	if err != nil {
 		fail(newOAuthErr(http.StatusBadRequest, "invalid_request", "%s", err), "")
 		return
@@ -301,6 +306,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		Scope:           scope,
 		Resource:        svid.Audience,
 		SPIFFEID:        svid.SPIFFEID,
+		ClientID:        client,
 		DelegationChain: chain,
 		KeyID:           svid.KeyID,
 	})

@@ -368,3 +368,38 @@ func decodeJWTPayload(t *testing.T, token string) map[string]any {
 	}
 	return out
 }
+
+// A delegated access token names the principal in sub. It must not pass
+// as that principal's JWT-SVID (JWT-SVID §3.1 allows typ JWT or JOSE),
+// and a JWT-SVID must not pass as a delegated access token.
+func TestAccessTokenIsNotAJWTSVID(t *testing.T) {
+	a := newTestAuthority(t)
+	user := spiffeid.RequireFromString("spiffe://omega.local/humans/alice")
+
+	at, err := a.IssueAccessToken(user, []string{"aud"}, time.Minute,
+		map[string]any{"act": map[string]any{"sub": "spiffe://omega.local/agents/a"}})
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if _, err := a.ValidateJWTSVID(at.Token, "aud"); err == nil {
+		t.Error("ValidateJWTSVID accepted an at+jwt")
+	}
+	if _, _, err := a.ParseJWTSVIDClaims(at.Token); err == nil {
+		t.Error("ParseJWTSVIDClaims accepted an at+jwt")
+	}
+	got, claims, err := a.ParseAccessTokenClaims(at.Token)
+	if err != nil || got != user {
+		t.Fatalf("ParseAccessTokenClaims: %v, %v", got, err)
+	}
+	if claims["iss"] != "spiffe://omega.local" {
+		t.Errorf("iss without --issuer-url: got %v", claims["iss"])
+	}
+
+	svid, err := a.IssueJWTSVID(user, []string{"aud"}, time.Minute, nil)
+	if err != nil {
+		t.Fatalf("issue svid: %v", err)
+	}
+	if _, _, err := a.ParseAccessTokenClaims(svid.Token); err == nil {
+		t.Error("ParseAccessTokenClaims accepted a JWT-SVID")
+	}
+}

@@ -249,7 +249,7 @@ func TestIDJAGGrantIssuesDelegatedSVID(t *testing.T) {
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q", got)
 	}
-	if body["token_type"] != "Bearer" || body["spiffe_id"] != jagAgent || body["scope"] != "issues:read issues:write" {
+	if body["token_type"] != "Bearer" || body["spiffe_id"] != "spiffe://omega.local/humans/corp/u-alice" || body["client_id"] != jagAgent || body["scope"] != "issues:read issues:write" {
 		t.Errorf("response: %v", body)
 	}
 	if exp, _ := body["expires_in"].(float64); exp <= 0 || exp > 240 {
@@ -260,16 +260,22 @@ func TestIDJAGGrantIssuesDelegatedSVID(t *testing.T) {
 		t.Errorf("delegation_chain: %v", chain)
 	}
 
-	id, claims, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string))
+	if _, _, err := env.ca.ParseJWTSVIDClaims(body["access_token"].(string)); err == nil {
+		t.Errorf("the issued delegated token parsed as a JWT-SVID")
+	}
+	id, claims, err := env.ca.ParseAccessTokenClaims(body["access_token"].(string))
 	if err != nil {
 		t.Fatalf("parse issued token: %v", err)
 	}
-	if id.String() != jagAgent {
+	if id.String() != "spiffe://omega.local/humans/corp/u-alice" {
 		t.Errorf("sub = %s", id)
 	}
 	act, _ := claims["act"].(map[string]any)
-	if act["sub"] != "spiffe://omega.local/humans/corp/u-alice" || act["kind"] != "id-jag" || act["upstream_sub"] != "u-alice" {
-		t.Errorf("act: %v", act)
+	if act["sub"] != jagAgent || len(act) != 1 || claims["client_id"] != jagAgent {
+		t.Errorf("act: %v client_id: %v", act, claims["client_id"])
+	}
+	if g, _ := claims["id_jag"].(map[string]any); g["sub"] != "u-alice" || g["idp"] != "corp" {
+		t.Errorf("id_jag: %v", claims["id_jag"])
 	}
 	if aud, _ := claims["aud"].(string); aud != jagTool {
 		if arr, _ := claims["aud"].([]any); len(arr) != 1 || arr[0] != jagTool {
@@ -295,20 +301,51 @@ func TestIDJAGGrantIssuesDelegatedSVID(t *testing.T) {
 func TestIDJAGGrantTokenExtendsThroughTokenExchange(t *testing.T) {
 	env := newJAGEnv(t, "")
 	_, body := postToken(t, env.srv.URL, env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, env.idp.validClaims())))
+	granted := body["access_token"].(string)
 	subAgent := "spiffe://omega.local/agents/claude-code/github-tool"
-	actor, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(subAgent), []string{"omega-internal"}, time.Minute, nil)
-	if err != nil {
-		t.Fatalf("actor: %v", err)
+	mint := func(id string) string {
+		t.Helper()
+		svid, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(id), []string{"omega-internal"}, time.Minute, nil)
+		if err != nil {
+			t.Fatalf("actor: %v", err)
+		}
+		return svid.Token
 	}
-	resp, raw := postExchange(t, env.srv.URL, api.TokenExchangeRequest{
-		GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
-		SubjectToken:      body["access_token"].(string),
-		SubjectTokenType:  "urn:ietf:params:oauth:token-type:jwt",
-		ActorToken:        actor.Token,
-		ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
-		RequestedSPIFFEID: subAgent,
-		Audience:          []string{jagTool},
-	})
+	exchange := func(subject, actor, requested, scope string, aud ...string) (*http.Response, []byte) {
+		return postExchange(t, env.srv.URL, api.TokenExchangeRequest{
+			GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
+			SubjectToken:      subject,
+			SubjectTokenType:  "urn:ietf:params:oauth:token-type:access_token",
+			ActorToken:        actor,
+			ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
+			RequestedSPIFFEID: requested,
+			Audience:          aud,
+			Scope:             scope,
+		})
+	}
+
+	// The granted token is for the tool, so only the client it was
+	// issued to may exchange it, and not for more scope than the grant.
+	if resp, raw := exchange(granted, mint(subAgent), subAgent, "", jagTool); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("sub-agent exchanging a token issued to another client: %d %s, want 400", resp.StatusCode, raw)
+	}
+	if resp, raw := exchange(granted, mint(jagAgent), jagAgent, "issues:read admin", "omega-internal"); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("widening the granted scope: %d %s, want 400", resp.StatusCode, raw)
+	}
+
+	// The client exchanges it for the exchange audience, then delegates.
+	resp, raw := exchange(granted, mint(jagAgent), jagAgent, "", "omega-internal")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("self-exchange status %d: %s", resp.StatusCode, raw)
+	}
+	var hop1 api.TokenExchangeResponse
+	if err := json.Unmarshal(raw, &hop1); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if hop1.Scope != body["scope"] {
+		t.Errorf("self-exchange scope = %q, want the granted %q", hop1.Scope, body["scope"])
+	}
+	resp, raw = exchange(hop1.AccessToken, mint(subAgent), subAgent, "", jagTool)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("exchange status %d: %s", resp.StatusCode, raw)
 	}
@@ -567,7 +604,7 @@ func TestIDJAGGrantMTLSClient(t *testing.T) {
 	}
 
 	resp, body := postTokenWith(t, client, env.srv.URL, form)
-	if resp.StatusCode != http.StatusOK || body["spiffe_id"] != jagAgent {
+	if resp.StatusCode != http.StatusOK || body["client_id"] != jagAgent {
 		t.Fatalf("spiffe_x509: got %d %v", resp.StatusCode, body)
 	}
 
@@ -657,7 +694,7 @@ func TestIDJAGGrantJWTClientUnderRequireAuth(t *testing.T) {
 	jag := env.idp.sign(t, api.IDJAGTyp, env.idp.validClaims())
 
 	resp, body := postTokenWith(t, noCert, env.srv.URL, env.baseForm(t, jag))
-	if resp.StatusCode != http.StatusOK || body["spiffe_id"] != jagAgent {
+	if resp.StatusCode != http.StatusOK || body["client_id"] != jagAgent {
 		t.Fatalf("spiffe_jwt without a cert: got %d %v", resp.StatusCode, body)
 	}
 

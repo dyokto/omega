@@ -49,6 +49,7 @@ type Server struct {
 	policy                *policy.Engine
 	federation            *federation.Registry
 	enforceExchangePolicy bool
+	exchangeAudiences     []string
 	k8sAttestor           *attest.K8sAttestor
 	k8sSVIDTemplate       string
 	oidc                  *oidc.Registry
@@ -118,6 +119,19 @@ func (s *Server) WithFederation(reg *federation.Registry) *Server {
 // policies.
 func (s *Server) WithEnforceTokenExchangePolicy(v bool) *Server {
 	s.enforceExchangePolicy = v
+	return s
+}
+
+// DefaultTokenExchangeAudience is the audience a token must carry to be
+// presented to POST /v1/token/exchange when no other is configured.
+const DefaultTokenExchangeAudience = "omega-internal"
+
+// WithTokenExchangeAudiences sets the audiences that mark a token as
+// issued for POST /v1/token/exchange. The actor token must carry one,
+// and so must the subject token unless the actor already holds it. The
+// issuer URL, when set, is always accepted too.
+func (s *Server) WithTokenExchangeAudiences(auds ...string) *Server {
+	s.exchangeAudiences = append([]string(nil), auds...)
 	return s
 }
 

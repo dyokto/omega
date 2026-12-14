@@ -28,6 +28,7 @@ import (
 const (
 	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
 	tokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+	tokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
 )
 
 func main() {
@@ -55,6 +56,7 @@ func main() {
 
 	hop1, err := exchange(*omegaURL, exchangeReq{
 		SubjectToken:      humanTok,
+		SubjectTokenType:  tokenTypeJWT,
 		ActorToken:        coordTok,
 		RequestedSPIFFEID: *coord,
 		Audience:          []string{"omega-internal"},
@@ -63,10 +65,12 @@ func main() {
 	if err != nil {
 		fail("hop1 (human->coord) failed: %v", err)
 	}
-	log.Printf("hop 1: chain=%v sub=%s", hop1.DelegationChain, hop1.SPIFFEID)
+	log.Printf("hop 1: chain=%v sub=%s client_id=%s", hop1.DelegationChain, hop1.SPIFFEID, hop1.ClientID)
 
+	// hop1's output is a delegated access token, not a JWT-SVID.
 	hop2, err := exchange(*omegaURL, exchangeReq{
 		SubjectToken:      hop1.AccessToken,
+		SubjectTokenType:  tokenTypeAccessToken,
 		ActorToken:        subTok,
 		RequestedSPIFFEID: *sub,
 		Audience:          []string{*toolAud},
@@ -75,7 +79,7 @@ func main() {
 	if err != nil {
 		fail("hop2 (coord->sub) failed: %v", err)
 	}
-	log.Printf("hop 2: chain=%v sub=%s", hop2.DelegationChain, hop2.SPIFFEID)
+	log.Printf("hop 2: chain=%v sub=%s client_id=%s", hop2.DelegationChain, hop2.SPIFFEID, hop2.ClientID)
 
 	body, err := callTool(*toolURL, hop2.AccessToken)
 	if err != nil {
@@ -120,6 +124,7 @@ func mustIssueJWT(omegaURL, spiffeID string, audience []string, ttl int) string 
 
 type exchangeReq struct {
 	SubjectToken      string
+	SubjectTokenType  string
 	ActorToken        string
 	RequestedSPIFFEID string
 	Audience          []string
@@ -129,6 +134,7 @@ type exchangeReq struct {
 type exchangeResp struct {
 	AccessToken     string   `json:"access_token"`
 	SPIFFEID        string   `json:"spiffe_id"`
+	ClientID        string   `json:"client_id"`
 	Audience        []string `json:"audience"`
 	DelegationChain []string `json:"delegation_chain"`
 	ExpiresIn       int      `json:"expires_in"`
@@ -138,7 +144,7 @@ func exchange(omegaURL string, r exchangeReq) (exchangeResp, error) {
 	body, _ := json.Marshal(map[string]any{
 		"grant_type":          grantTypeTokenExchange,
 		"subject_token":       r.SubjectToken,
-		"subject_token_type":  tokenTypeJWT,
+		"subject_token_type":  r.SubjectTokenType,
 		"actor_token":         r.ActorToken,
 		"actor_token_type":    tokenTypeJWT,
 		"requested_spiffe_id": r.RequestedSPIFFEID,

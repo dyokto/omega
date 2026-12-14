@@ -101,6 +101,50 @@ func TestValidateAgainstJWKSAcceptsEverySPIREKeyType(t *testing.T) {
 	}
 }
 
+// The control plane signs delegated access tokens (typ at+jwt) with the
+// same keys as JWT-SVIDs, and their sub is the person an agent acts for.
+// The agent's Workload API must not validate one as that person's SVID.
+func TestValidateAgainstJWKSRefusesAccessTokens(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("gen: %v", err)
+	}
+	jwks, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
+		Key: key.Public(), KeyID: "k1", Algorithm: string(jose.ES256), Use: "sig",
+	}}})
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+	cp := newControlPlaneFixture(t, string(jwks), generateFixtureBundlePEM(t))
+	s := NewServer(cp.server.URL, nil)
+	for _, tc := range []struct {
+		typ string
+		ok  bool
+	}{{"JWT", true}, {"JOSE", true}, {"", true}, {"at+jwt", false}, {"application/at+jwt", false}} {
+		opts := (&jose.SignerOptions{}).WithHeader("kid", "k1")
+		if tc.typ != "" {
+			opts = opts.WithType(jose.ContentType(tc.typ))
+		}
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, opts)
+		if err != nil {
+			t.Fatalf("signer: %v", err)
+		}
+		tok, err := jwt.Signed(signer).Claims(map[string]any{
+			"sub": "spiffe://omega.local/humans/alice",
+			"aud": []string{"api"},
+			"exp": time.Now().Add(time.Minute).Unix(),
+			"act": map[string]any{"sub": "spiffe://omega.local/agents/a"},
+		}).Serialize()
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		_, _, err = validateAgainstJWKS(context.Background(), s, tok, "api")
+		if (err == nil) != tc.ok {
+			t.Errorf("typ %q: err = %v, want ok=%v", tc.typ, err, tc.ok)
+		}
+	}
+}
+
 // The control plane refuses a JWKS with an empty or duplicate kid; the
 // agent refuses one too, so a token is never checked against whichever
 // duplicate happened to be parsed last.

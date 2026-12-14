@@ -3,12 +3,14 @@
 # AuthZEN gate enabled, a tool-server (echo MCP) listening on a local
 # port, and a client orchestrator that walks a 2-hop delegation chain
 # (human -> coordinator agent -> sub-agent) and calls the tool with
-# the resulting JWT-SVID.
+# the resulting delegated access token.
 #
 # Asserts:
 #   * hop 1 and hop 2 token exchanges return 200 with the expected
 #     delegation_chain shape.
-#   * the tool-server accepts the leaf token and echoes the chain.
+#   * the tool-server accepts the leaf token and echoes the chain,
+#     with alice as the principal and github-tool as the caller.
+#   * the tool-server refuses a plain JWT-SVID.
 #   * the audit log contains 2 token.exchange allow rows whose chain
 #     starts with the human SPIFFE ID.
 #   * the negative case (no human in the chain) is denied by Cedar.
@@ -84,6 +86,27 @@ expected_chain='"delegation_chain":["spiffe://omega.local/humans/alice","spiffe:
 if ! grep -qF -- "$expected_chain" "$DEMO_DIR/client.out"; then
 	echo "FAIL: tool-server response did not contain expected chain" >&2
 	echo "want substring: $expected_chain" >&2
+	exit 1
+fi
+
+for want in '"principal":"spiffe://omega.local/humans/alice"' '"caller_spiffe_id":"spiffe://omega.local/agents/claude-code/github-tool"'; do
+	if ! grep -qF -- "$want" "$DEMO_DIR/client.out"; then
+		echo "FAIL: tool-server response did not contain $want" >&2
+		exit 1
+	fi
+done
+
+echo
+echo "[demo] sending the tool a plain JWT-SVID instead -> expect 401"
+plain_tok=$(curl -fsS -X POST "http://127.0.0.1:$SERVER_PORT/v1/svid/jwt" \
+	-H 'Content-Type: application/json' \
+	-d '{"spiffe_id":"spiffe://omega.local/humans/alice","audience":["mcp://github-issue"],"ttl_seconds":300}' \
+	| sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+plain_status=$(curl -s -o "$DEMO_DIR/plain.out" -w '%{http_code}' \
+	-H "Authorization: Bearer $plain_tok" "http://127.0.0.1:$TOOL_PORT/tool/issues")
+if [[ "$plain_status" != "401" ]]; then
+	echo "FAIL: tool-server took a plain JWT-SVID with status $plain_status, expected 401" >&2
+	cat "$DEMO_DIR/plain.out" >&2
 	exit 1
 fi
 

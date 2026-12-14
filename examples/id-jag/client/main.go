@@ -55,7 +55,7 @@ func main() {
 	step("3. agent presents the ID-JAG to omega, authenticated by its JWT-SVID")
 	tokResp := postForm(*omegaURL+"/oauth2/token", grantForm(jag, clientAssertion(*omegaURL, *agent, *omegaIssuer)), http.StatusOK)
 	accessToken := mustField(tokResp, "access_token")
-	fmt.Printf("   spiffe_id=%v delegation_chain=%v scope=%v\n", tokResp["spiffe_id"], tokResp["delegation_chain"], tokResp["scope"])
+	fmt.Printf("   spiffe_id=%v client_id=%v delegation_chain=%v scope=%v\n", tokResp["spiffe_id"], tokResp["client_id"], tokResp["delegation_chain"], tokResp["scope"])
 
 	step("4. agent calls the MCP tool with the delegated token")
 	req, _ := http.NewRequest(http.MethodGet, *toolURL, nil)
