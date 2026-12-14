@@ -38,6 +38,7 @@ export default {
     { src: 'docs/id-jag.md', slug: 'id-jag', title: 'ID-JAG for AI agents', group: 'Guides' },
     { src: 'docs/local-pdp.md', slug: 'local-pdp', group: 'Guides' },
     { src: 'docs/admission.md', slug: 'admission', title: 'Kyverno and Gatekeeper', group: 'Guides' },
+    { src: 'docs/audit.md', slug: 'audit', title: 'Audit chain', group: 'Guides' },
     { src: 'docs/observability.md', slug: 'observability', group: 'Guides' },
     { src: 'charts/omega/README.md', slug: 'helm-chart', title: 'Helm chart', group: 'Guides' },
     { src: 'ui/README.md', slug: 'ui', title: 'Admin dashboard', group: 'Guides' },

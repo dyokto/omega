@@ -49,7 +49,7 @@ The UI is **not** embedded in the Go binary. `make docker-up` builds it as a sep
 
 ## Architecture (the parts that span files)
 
-`cmd/omega/main.go` is a thin shim into `internal/cli`, which builds a Cobra root with subcommands `server`, `agent`, `operator`, `domain`, `policy`, `svid`. One binary, three runtime roles:
+`cmd/omega/main.go` is a thin shim into `internal/cli`, which builds a Cobra root with subcommands `server`, `agent`, `operator`, `domain`, `group`, `policy`, `svid`, `ca`, `audit`. One binary, three runtime roles:
 
 - `omega server` — control plane. HTTP API at `:8080`, CA + SVID issuance, AuthZEN PDP (Cedar), SPIFFE federation, audit log. Backed by SQLite by default; pass `--db postgres://...` for HA.
 - `omega agent` — node agent. Speaks the SPIFFE Workload API on a Unix domain socket, attests workloads by UID via `peercred`, pulls SVIDs and trust bundles from the server.
