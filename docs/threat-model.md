@@ -153,8 +153,11 @@ open CA. This is the threat the startup warning names.
   the Kubernetes `TokenReview` API and derives the SPIFFE ID from the
   verified claims rather than from the request, and `POST
   /v1/attest/join-token` redeems a single-use token that only a
-  `--domain-root-admin` can create, for the SPIFFE ID the admin named
-  ([ADR 0025](adr/0025-join-token-attestor.md)).
+  `--domain-root-admin` can create, for a SPIFFE ID under
+  `--join-token-id-prefix` that is not a root admin or `--ui-proxy`
+  ([ADR 0025](adr/0025-join-token-attestor.md)). Refusals on these
+  enrolment paths are recorded at most once a minute per kind, so an
+  unauthenticated caller cannot grow the audit chain at will.
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega

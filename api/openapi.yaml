@@ -489,8 +489,12 @@ paths:
       description: |
         An agent redeems the token once at `POST /v1/attest/join-token`
         for an X.509-SVID with `spiffe_id`. Under `--require-auth` only
-        a caller listed with `--domain-root-admin` may create one;
-        without it the route is open, as `POST /v1/svid` is. The token
+        a caller listed with `--domain-root-admin` may create one, and
+        only once the server has a `--join-token-id-prefix`; without
+        `--require-auth` the route is open, as `POST /v1/svid` is.
+        `spiffe_id` must be under a `--join-token-id-prefix` when one is
+        set, and may not be a `--domain-root-admin` or `--ui-proxy` ID
+        (403). The token
         is returned once: the server stores only its SHA-256 (`id`).
         The token row and its `join_token.create` audit row commit in
         one transaction; a refusal is audited as `deny`. Returns `501`
@@ -530,10 +534,13 @@ paths:
         An enrolment path: it needs no client SVID, also under
         `--require-auth` (with `--client-cert-optional`). The CSR is
         checked first, so a malformed request does not spend the token.
-        The token is then deleted whether or not issuance succeeds, and
-        the SVID is for the SPIFFE ID the token was created for. Each
-        attempt is audited as `attest.join_token` (`ok`, `deny`, or
-        `error` when the token was spent but issuance failed). Returns
+        The token is deleted together with its `attest.join_token` `ok`
+        audit row, before issuance, and the SVID is for the SPIFFE ID
+        the token was created for; `error` is recorded if issuance then
+        fails. The identity rules of `POST /v1/join-tokens` are checked
+        again (403, token left unspent). Unknown or expired tokens are
+        recorded as `deny` at most once a minute, with a `suppressed`
+        count. Returns
         `501` in `spire-upstream` identity mode.
       requestBody:
         required: true
@@ -556,6 +563,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":

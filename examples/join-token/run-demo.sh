@@ -2,7 +2,8 @@
 # run-demo.sh: a node agent enrols with a single-use join token.
 #
 # Asserts:
-#   * only a --domain-root-admin may create a join token;
+#   * only a --domain-root-admin may create a join token, and only for an
+#     ID under --join-token-id-prefix that is not a root admin's;
 #   * the agent redeems the token, with no client certificate, for an
 #     SVID with the token's SPIFFE ID, and writes it to --client-cert;
 #   * the control plane accepts that SVID: the agent can renew its own
@@ -57,7 +58,7 @@ start_server() { # extra flags...
 start_agent() {
 	"$DEMO_DIR/omega" agent --socket "$DEMO_DIR/agent.sock" --server "$CP" --server-ca "$DEMO_DIR/pki/ca.pem" \
 		--client-cert "$DEMO_DIR/agent/agent.pem" --client-key "$DEMO_DIR/agent/agent.key" \
-		--join-token "$TOKEN" --map "uid=$(id -u),id=spiffe://omega.local/media/web" \
+		--join-token-file "$DEMO_DIR/agent/token" --map "uid=$(id -u),id=spiffe://omega.local/media/web" \
 		>>"$DEMO_DIR/agent.log" 2>&1 &
 	echo $! >"$DEMO_DIR/agent.pid"
 }
@@ -94,13 +95,14 @@ echo "[demo] starting the control plane (--require-auth, optional client certifi
 # before it has a certificate (ADR 0012).
 start_server --tls-cert "$DEMO_DIR/pki/server.pem" --tls-key "$DEMO_DIR/pki/server.key" \
 	--client-ca "$DEMO_DIR/pki/client-ca.pem" --client-cert-optional \
-	--require-auth --domain-root-admin spiffe://omega.local/platform/root
+	--require-auth --domain-root-admin spiffe://omega.local/platform/root \
+	--join-token-id-prefix spiffe://omega.local/nodes/
 wait_up --cacert "$DEMO_DIR/pki/ca.pem" "$CP/healthz"
 
-join_token() { # NAME (the client certificate to present) -> output of join-token create
+join_token() { # NAME (the client certificate to present) [SPIFFE-ID] -> output of join-token create
 	"$DEMO_DIR/omega" join-token create --server "$CP" --server-ca "$DEMO_DIR/pki/ca.pem" \
 		--client-cert "$DEMO_DIR/pki/$1.pem" --client-key "$DEMO_DIR/pki/$1.key" \
-		--spiffe-id "$NODE_ID" --ttl 5m
+		--spiffe-id "${2:-$NODE_ID}" --ttl 5m
 }
 
 echo "[demo] creating a join token"
@@ -108,11 +110,18 @@ if join_token bob >/dev/null 2>&1; then
 	echo "FAIL: a caller that is not a root admin created a join token" >&2; exit 1
 fi
 echo "  as bob (not a root admin) -> refused"
+for id in spiffe://omega.local/platform/root spiffe://omega.local/people/bob; do
+	if join_token root "$id" >/dev/null 2>&1; then
+		echo "FAIL: a join token was created for $id" >&2; exit 1
+	fi
+done
+echo "  for the root admin's ID, or outside --join-token-id-prefix -> refused"
 TOKEN=$(join_token root | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p')
 [[ -n "$TOKEN" ]] || { echo "FAIL: no token" >&2; exit 1; }
 echo "  as the root admin         -> token for $NODE_ID"
+(umask 077 && printf '%s\n' "$TOKEN" >"$DEMO_DIR/agent/token")
 
-echo "[demo] starting the agent with --join-token"
+echo "[demo] starting the agent with --join-token-file"
 start_agent
 for _ in $(seq 1 100); do
 	[[ -s "$DEMO_DIR/agent/agent.pem" ]] && break
@@ -161,12 +170,12 @@ echo "  keeps the SVID on disk; the token is not sent"
 echo "[demo] checking the audit chain"
 audit=$(curl -fsS --cacert "$DEMO_DIR/pki/ca.pem" --cert "$DEMO_DIR/pki/root.pem" --key "$DEMO_DIR/pki/root.key" "$CP/v1/audit?since=0")
 for want in '"kind":"join_token.create","actor":"spiffe://omega.local/people/bob"' \
-	'"kind":"attest.join_token"'; do
+	'"kind":"attest.join_token"' '"reason":"spiffe_id is a --domain-root-admin"'; do
 	grep -q "$want" <<<"$audit" || { echo "FAIL: audit has no $want" >&2; exit 1; }
 done
 n=$(grep -o '"kind":"attest.join_token"' <<<"$audit" | wc -l | tr -d ' ')
 [[ "$n" == 2 ]] || { echo "FAIL: want 2 attest.join_token rows (ok, deny), got $n" >&2; exit 1; }
-echo "  join_token.create (deny for bob, ok for root) and attest.join_token (ok, deny)"
+echo "  join_token.create (deny rows, then ok for root) and attest.join_token (ok, deny)"
 
 echo
 echo "[demo] success - the agent enrolled once with a join token and authenticates with its own SVID"

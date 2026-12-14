@@ -41,22 +41,26 @@ omega join-token create --server https://cp:8080 --server-ca ca.pem \
 | Rule | |
 | --- | --- |
 | Who may create | Under `--require-auth`, a `--domain-root-admin` only. Without it, anyone, since `POST /v1/svid` is open then too. |
-| SPIFFE ID | Any ID in the server's trust domain, given explicitly. There is no default such as SPIRE's `spiffe://<td>/spire/agent/join_token/<token>`. |
+| SPIFFE ID | Given explicitly; there is no default such as SPIRE's `spiffe://<td>/spire/agent/join_token/<token>`. It must be under a `--join-token-id-prefix` (e.g. `spiffe://omega.local/nodes/`), and under `--require-auth` the route is refused until one is set. A `--domain-root-admin` or `--ui-proxy` ID is refused whatever the prefix. These rules are checked again at redemption, so a token created before they changed is refused (`403`) and stays unspent. |
 | Lifetime | `--ttl` (`ttl_seconds`), default 10 minutes as in SPIRE, at most 24 hours. |
 | Use | Once. The row is deleted on redemption, expired or not, as SPIRE does. |
 | Storage | The server keeps the SHA-256 of the token (`id`), never the token. With `--audit-hmac-key-file` each row is MAC'd, and a row that does not verify is refused. |
-| Audit | `join_token.create` (`ok`, or `deny` for a refused caller) in the same transaction as the row; `attest.join_token` for every redemption (`ok`, `deny`, or `error` when the token was spent but issuance failed). |
+| Audit | `join_token.create` (`ok` in the same transaction as the row, or `deny`). A redemption spends the token and writes its `attest.join_token` `ok` row in one transaction; `error` follows if issuance then fails. Unknown or expired tokens are refused with `401` and recorded as `deny` at most once a minute, with the number of refusals in between as `suppressed`, because the route needs no client certificate. A stored row that fails its MAC check, and a redemption refused for its identity, are always recorded. |
 
 ## Running the agent
 
 ```bash
 omega agent --server https://cp:8080 --server-ca ca.pem \
   --client-cert /var/lib/omega/agent.pem --client-key /var/lib/omega/agent.key \
-  --join-token "$TOKEN" --map uid=1000,id=spiffe://omega.local/media/web
+  --join-token-file /var/lib/omega/join-token --map uid=1000,id=spiffe://omega.local/media/web
 ```
+
+`--join-token` takes the token on the command line instead.
 
 - `--join-token` needs an https `--server` and both `--client-cert` and `--client-key`: they are where the agent writes the SVID, mode `0600`, and where it reads it back.
 - If those files already hold an SVID valid for at least another minute, the agent uses it and does not send the token. A restart within the SVID's lifetime therefore needs no new token.
+- Flags are checked before the token is sent, so a mistake in, say, the local PDP flags does not spend it.
+- A new SVID is written key first, then certificate, each replaced atomically, with the old key kept as `<key>.prev` until the certificate is in place. If the agent stops in between, the next start puts the old key back.
 - The agent renews halfway through each SVID's validity through `POST /v1/svid`, which under `--require-auth` lets a caller renew only its own identity. A failed renewal is retried every ten seconds. If the agent is down past the SVID's expiry, it needs a new token.
 - The control-plane listener must let the agent in before it has a certificate, and must trust the SVIDs Omega issues:
   - `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)), so `POST /v1/attest/join-token` is reachable without a client certificate.
@@ -65,6 +69,7 @@ omega agent --server https://cp:8080 --server-ca ca.pem \
 ## Limits
 
 - The token is a bearer credential until it is used or expires. Anyone who sees it first gets the identity; keep TTLs short and pass tokens over a channel you trust.
-- `--join-token` on the command line is visible in the process list. It is single-use, so once the agent has redeemed it, it is worth nothing.
+- `--join-token` on the command line is visible in the process list until the agent redeems it; use `--join-token-file`.
 - One token gives one SPIFFE ID. Workload identities are still decided by `--map` or `--k8s-workload-attestor`; under `--require-auth` the agent's SVID cannot mint them (see S3 in the [threat model](threat-model.md)).
 - There is no list or revoke endpoint. A token that should not be used is left to expire.
+- An enrolled identity cannot be revoked either: Omega has no SVID revocation ([ADR 0003](adr/0003-short-lived-svids-no-revocation.md)), and the agent renews its SVID for as long as it runs. To cut a node off, block it at the network, or stop trusting it in policy.
