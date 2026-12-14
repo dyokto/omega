@@ -773,6 +773,10 @@ func TestHTTPAuditVerifyAnchorRequiresBothParams(t *testing.T) {
 		"expected_head=abc123",
 		"expected_head=abc123&expected_count=-1",
 		"expected_head=abc123&expected_count=nope",
+		"from_seq=1",
+		"from_hash=abc123",
+		"from_seq=0&from_hash=abc123",
+		"from_seq=nope&from_hash=abc123",
 	} {
 		resp, err := http.Get(srv.URL + "/v1/audit/verify?" + q)
 		if err != nil {
@@ -781,6 +785,51 @@ func TestHTTPAuditVerifyAnchorRequiresBothParams(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("verify?%s: got %d want 400", q, resp.StatusCode)
+		}
+	}
+}
+
+// from_seq and from_hash start the walk after a trusted row: the next
+// row must chain onto from_hash, and count covers only the rows after it.
+func TestHTTPAuditVerifyFromCheckpoint(t *testing.T) {
+	srv, store := newTestServerWithStore(t, policy.New())
+	ctx := context.Background()
+	var first storage.AuditEvent
+	for i := 0; i < 3; i++ {
+		ev, err := store.AppendAudit(ctx, storage.AuditEvent{Kind: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = ev
+		}
+	}
+	for _, tc := range []struct {
+		hash   string
+		valid  bool
+		count  int64
+		reason string
+	}{
+		{first.Hash, true, 2, ""},
+		{"not-the-hash", false, 1, "prev_hash"},
+	} {
+		resp, err := http.Get(srv.URL + "/v1/audit/verify?from_seq=1&from_hash=" + tc.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Valid       bool   `json:"valid"`
+			FirstBadSeq int64  `json:"first_bad_seq"`
+			Count       int64  `json:"count"`
+			Reason      string `json:"reason"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Valid != tc.valid || got.Count != tc.count || got.Reason != tc.reason {
+			t.Errorf("from_hash=%s: got %+v", tc.hash, got)
 		}
 	}
 }

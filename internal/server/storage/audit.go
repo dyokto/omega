@@ -48,16 +48,45 @@ type AuditAnchor struct {
 	Count    int64
 }
 
+// AuditCheckpoint is a row the caller already trusts: Seq and the Hash
+// stored for it. VerifyAuditFrom starts the walk after it, requiring the
+// next row's prev_hash to be Hash. It lets the rows written after a
+// recorded break be verified, which a walk from genesis never reaches
+// because it stops at the first broken row.
+type AuditCheckpoint struct {
+	Seq  int64
+	Hash string
+}
+
+// Why a row broke the chain, in AuditVerification.Reason.
+const (
+	// AuditBreakPrevHash: the row's prev_hash is not the hash of the row
+	// before it. A row before it was deleted, rewritten together with
+	// its hash, or this row was inserted.
+	AuditBreakPrevHash = "prev_hash"
+	// AuditBreakHash: the row's stored hash is not the MAC of its own
+	// fields. The row was edited after it was written.
+	AuditBreakHash = "hash"
+	// AuditBreakUnknownKey: the row is keyed under a key_id the verifier
+	// does not hold, so its MAC cannot be checked.
+	AuditBreakUnknownKey = "unknown_key"
+	// AuditBreakDowngrade: an unkeyed row where the chain is keyed.
+	AuditBreakDowngrade = "downgrade"
+)
+
 // AuditVerification is the result of walking the chain. FirstBadSeq is
 // the seq of the first row whose prev_hash linkage or MAC does not match
-// (0 when the walk is clean). Truncated is set only when an AuditAnchor
-// was supplied and the live tail is shorter than, or has diverged below,
-// the anchored checkpoint. Valid is true only when neither failure
-// occurred. Count and HeadHash describe the live chain and are suitable
-// for publishing as the next anchor.
+// (0 when the walk is clean), and Reason is one of the AuditBreak*
+// values for it. Truncated is set only when an AuditAnchor was supplied
+// and the live tail is shorter than, or has diverged below, the anchored
+// checkpoint. Valid is true only when neither failure occurred. Count
+// and HeadHash describe the rows walked (the whole chain, or the rows
+// after an AuditCheckpoint) and are suitable for publishing as the next
+// anchor.
 type AuditVerification struct {
 	Valid       bool
 	FirstBadSeq int64
+	Reason      string
 	Truncated   bool
 	Count       int64
 	HeadHash    string
@@ -270,6 +299,17 @@ func (s *Store) ListAudit(ctx context.Context, since int64, limit int) ([]AuditE
 // longer contains the anchored head hash — i.e. the newest rows were
 // deleted below the anchor. A clean, untruncated walk yields Valid=true.
 func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVerification, error) {
+	return s.VerifyAuditFrom(ctx, nil, anchor)
+}
+
+// VerifyAuditFrom is VerifyAudit starting after from instead of at
+// genesis, when from is non-nil. Rows at or below from.Seq are not
+// checked; the first row after it must chain onto from.Hash. Count and
+// an anchor's Count are then the number of rows after from.Seq.
+func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anchor *AuditAnchor) (AuditVerification, error) {
+	if from != nil && (from.Seq < 1 || from.Hash == "") {
+		return AuditVerification{}, errors.New("audit: a checkpoint needs a positive seq and a hash")
+	}
 	var (
 		keyedFrom int64
 		hasEpoch  bool
@@ -282,9 +322,14 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 		}
 	}
 
+	start, prev := int64(0), genesisHash
+	if from != nil {
+		start, prev = from.Seq, from.Hash
+	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id
-		 FROM audit_log ORDER BY seq ASC`,
+		s.rebind(`SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id
+		 FROM audit_log WHERE seq > ? ORDER BY seq ASC`),
+		start,
 	)
 	if err != nil {
 		return AuditVerification{}, fmt.Errorf("audit: verify query: %w", err)
@@ -299,9 +344,8 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 		keySnap = s.auditKeyring.Snapshot()
 	}
 
-	res := AuditVerification{HeadHash: genesisHash}
-	prev := genesisHash
-	sawAnchorHead := anchor != nil && anchor.HeadHash == genesisHash
+	res := AuditVerification{HeadHash: prev}
+	sawAnchorHead := anchor != nil && anchor.HeadHash == prev
 	sawKeyed := false
 	for rows.Next() {
 		var (
@@ -322,11 +366,11 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 			case s.auditKeyring != nil && isUnkeyed && hasEpoch && ev.Seq >= keyedFrom:
 				// Downgrade: an unkeyed row at/after keying began. A
 				// forged row chained onto the keyed head lands here.
-				res.FirstBadSeq = ev.Seq
+				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade
 			case s.auditKeyring != nil && isUnkeyed && sawKeyed:
 				// Downgrade (defense in depth): unkeyed row after a keyed
 				// row breaks the contiguous keyed suffix.
-				res.FirstBadSeq = ev.Seq
+				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade
 			default:
 				// isUnkeyed rows that reach here are legitimate legacy
 				// (pre-keying) rows → nil key → legacy SHA-256. Keyed rows
@@ -341,7 +385,7 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 						// report it as the first bad row rather than aborting
 						// the whole walk with a 500, which a DB-write attacker
 						// could otherwise trigger to DoS verification.
-						res.FirstBadSeq = ev.Seq
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakUnknownKey
 						resolvable = false
 					} else {
 						key = k
@@ -350,8 +394,11 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 				if resolvable {
 					want := macAuditEvent(ev, key)
 					got, derr := hex.DecodeString(ev.Hash)
-					if ev.PrevHash != prev || derr != nil || !hmac.Equal(want, got) {
-						res.FirstBadSeq = ev.Seq
+					switch {
+					case ev.PrevHash != prev:
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakPrevHash
+					case derr != nil || !hmac.Equal(want, got):
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakHash
 					}
 				}
 			}

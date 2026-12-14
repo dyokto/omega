@@ -1655,7 +1655,30 @@ paths:
         Optionally pin an external checkpoint with `expected_head` and
         `expected_count` (both required together) so tail truncation below
         the anchor is reported as `truncated: true`.
+
+        `from_seq` and `from_hash` (both required together) start the walk
+        after a row the caller trusts instead of at genesis, so the rows
+        written after a recorded break can be verified. `count` and
+        `expected_count` then count the rows after `from_seq`. See
+        docs/audit.md.
       parameters:
+        - name: from_seq
+          in: query
+          required: false
+          description: |
+            Start after this row. Must be supplied together with `from_hash`.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: from_hash
+          in: query
+          required: false
+          description: |
+            The hash stored for row `from_seq`; the next row's `prev_hash`
+            must equal it. Must accompany `from_seq`.
+          schema:
+            type: string
         - name: expected_head
           in: query
           required: false
@@ -3087,6 +3110,16 @@ components:
             `0` when the chain is intact. Otherwise the lowest sequence
             number at which the recomputed hash diverges from the
             stored one.
+        reason:
+          type: string
+          enum: [prev_hash, hash, unknown_key, downgrade]
+          description: |
+            Present when `first_bad_seq` is not `0`. `prev_hash`: the
+            row's `prev_hash` is not the hash of the row before it.
+            `hash`: the row's hash is not the MAC of its own fields.
+            `unknown_key`: the row's `key_id` is not in the server's
+            audit keyring. `downgrade`: an unkeyed row where the chain is
+            keyed.
         truncated:
           type: boolean
           description: |
