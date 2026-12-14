@@ -52,6 +52,7 @@ type Server struct {
 	exchangeAudiences     []string
 	k8sAttestor           *attest.K8sAttestor
 	k8sSVIDTemplate       string
+	joinTokenPrefixes     []string
 	oidc                  *oidc.Registry
 	idJAG                 *oidc.Registry
 	idJAGMaxAssertionTTL  time.Duration

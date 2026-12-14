@@ -201,8 +201,11 @@ func TestJoinTokenAttestRejectsBadRequests(t *testing.T) {
 	if code := attest(api.JoinTokenAttestRequest{Token: "foreign", CSR: newCSRPEM(t)}); code != http.StatusUnauthorized {
 		t.Fatalf("foreign token reused: %d", code)
 	}
+	// The spent token's ok row commits with the delete; the failure
+	// follows it. The second unknown-token refusal (the expired one) is
+	// inside the first one's window and is not written.
 	got := auditDecisions(t, store, "attest.join_token")
-	if len(got) < 2 || got[len(got)-2] != "error" {
+	if len(got) != 4 || got[0] != "deny" || got[1] != "ok" || got[2] != "ok" || got[3] != "error" {
 		t.Fatalf("attest.join_token audit: %v", got)
 	}
 }
@@ -219,7 +222,23 @@ func TestJoinTokenNotCreatedWithoutAuditRow(t *testing.T) {
 }
 
 func TestJoinTokenCreateNeedsRootAdminUnderRequireAuth(t *testing.T) {
-	env := newDomainEnv(t, "")
+	// Without --join-token-id-prefix the route is refused under
+	// --require-auth, even to a root admin.
+	bare := newDomainEnv(t, "")
+	if code, body := call(t, bare.as(t, rootAdmin), "POST", bare.srv.URL+"/v1/join-tokens", api.CreateJoinTokenRequest{SPIFFEID: joinNode}); code != http.StatusForbidden {
+		t.Fatalf("no prefix: %d %s", code, body)
+	}
+
+	const proxy = "spiffe://omega.local/nodes/ui"
+	env := newDomainEnvWith(t, "", func(s *api.Server) {
+		s.WithJoinTokenIDPrefixes([]string{"spiffe://omega.local/nodes/", "spiffe://omega.local/platform/"}).
+			WithUIProxies(api.UIProxyConfig{Proxies: []string{proxy}})
+	})
+	for _, id := range []string{rootAdmin, proxy, alice} {
+		if code, body := call(t, env.as(t, rootAdmin), "POST", env.srv.URL+"/v1/join-tokens", api.CreateJoinTokenRequest{SPIFFEID: id}); code != http.StatusForbidden {
+			t.Fatalf("token for %s: %d %s", id, code, body)
+		}
+	}
 	if code, body := call(t, env.as(t, bob), "POST", env.srv.URL+"/v1/join-tokens", api.CreateJoinTokenRequest{SPIFFEID: joinNode}); code != http.StatusForbidden {
 		t.Fatalf("bob: %d %s", code, body)
 	}
@@ -248,6 +267,54 @@ func TestJoinTokenCreateNeedsRootAdminUnderRequireAuth(t *testing.T) {
 	}
 	if !denied || !created {
 		t.Fatalf("audit: denied=%t created=%t", denied, created)
+	}
+}
+
+func TestJoinTokenRedeemRechecksTheIdentity(t *testing.T) {
+	srv, s, store := newJoinTokenServer(t)
+	tok := createJoinToken(t, srv.Client(), srv.URL, api.CreateJoinTokenRequest{SPIFFEID: joinNode})
+	attest := func() int {
+		code, _ := call(t, srv.Client(), "POST", srv.URL+"/v1/attest/join-token", api.JoinTokenAttestRequest{Token: tok.Token, CSR: newCSRPEM(t)})
+		return code
+	}
+	// The prefix changed after the token was created: refused, audited,
+	// and not spent.
+	s.WithJoinTokenIDPrefixes([]string{"spiffe://omega.local/other/"})
+	if code := attest(); code != http.StatusForbidden {
+		t.Fatalf("redeem outside the prefix: %d", code)
+	}
+	// An ok row that cannot be written rolls the redemption back.
+	s.WithJoinTokenIDPrefixes(nil)
+	s.FailAuditForTest("attest.join_token")
+	if code := attest(); code != http.StatusInternalServerError {
+		t.Fatalf("redeem with a failing audit: %d", code)
+	}
+	s.FailAuditForTest("none")
+	if code := attest(); code != http.StatusOK {
+		t.Fatalf("the token must be unspent: %d", code)
+	}
+	if got := auditDecisions(t, store, "attest.join_token"); len(got) != 2 || got[0] != "deny" || got[1] != "ok" {
+		t.Fatalf("audit: %v", got)
+	}
+}
+
+func TestJoinTokenUnverifiedRowIsAlwaysAudited(t *testing.T) {
+	srv, _, store := newJoinTokenServer(t)
+	tok := createJoinToken(t, srv.Client(), srv.URL, api.CreateJoinTokenRequest{SPIFFEID: joinNode})
+	kr, err := storage.NewAuditKeyring("k1", map[string][]byte{"k1": make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The row was written without a key; under a keyring it does not
+	// verify. Each attempt is recorded, not rate-limited.
+	store.UseAuditKeyring(kr)
+	for range 2 {
+		if code, _ := call(t, srv.Client(), "POST", srv.URL+"/v1/attest/join-token", api.JoinTokenAttestRequest{Token: tok.Token, CSR: newCSRPEM(t)}); code != http.StatusUnauthorized {
+			t.Fatalf("unverified row: %d", code)
+		}
+	}
+	if got := auditDecisions(t, store, "attest.join_token"); len(got) != 2 {
+		t.Fatalf("audit: %v", got)
 	}
 }
 

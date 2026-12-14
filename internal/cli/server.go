@@ -107,6 +107,7 @@ func newServerCommand() *cobra.Command {
 		idJAGInsecureClientBinding bool
 		clientCertOptional         bool
 		domainRootAdmins           []string
+		joinTokenPrefixes          []string
 		decisionRecorders          []string
 		bundleSigningKeyFile       string
 		upstreamCAGrace            time.Duration
@@ -669,6 +670,13 @@ func newServerCommand() *cobra.Command {
 				apiServer = apiServer.WithUIProxies(api.UIProxyConfig{Proxies: ids, Audience: uiProxyAudience, MaxTokenTTL: uiProxyMaxTokenTTL})
 				fmt.Fprintf(os.Stderr, "omega server: ui proxies (%d): %s (user token audience %q, max lifetime %s)\n", len(ids), strings.Join(ids, ", "), uiProxyAudience, uiProxyMaxTokenTTL)
 			}
+			if len(joinTokenPrefixes) > 0 {
+				prefixes, err := parseJoinTokenPrefixes(joinTokenPrefixes, ca.TrustDomain().Name())
+				if err != nil {
+					return err
+				}
+				apiServer = apiServer.WithJoinTokenIDPrefixes(prefixes)
+			}
 			if bundleSigningKeyFile != "" {
 				key, err := loadBundleSigningKey(bundleSigningKeyFile)
 				if err != nil {
@@ -915,6 +923,8 @@ func newServerCommand() *cobra.Command {
 		"let an identity provider provision users and groups over SCIM 2.0 at /scim/v2/<name>/ (repeatable), as 'name=<name>,domain=<domain>,token-file=<path>[,template=<spiffe-id-template>]'. The provider authenticates with the bearer token in token-file, its groups are created in domain, and each user's memberships go to the SPIFFE ID the template gives ({idp}, {externalId}, {userName}; default spiffe://<trust-domain>/humans/{idp}/{externalId}).")
 	cmd.Flags().StringArrayVar(&domainRootAdmins, "domain-root-admin", nil,
 		"SPIFFE ID allowed to create top-level domains and administer every domain (repeatable). Enforced only with --require-auth; below the top level, a domain's own admins (set at creation or through POST /v1/domains/{name}/admins) administer it and every domain under it.")
+	cmd.Flags().StringArrayVar(&joinTokenPrefixes, "join-token-id-prefix", nil,
+		"SPIFFE ID prefix, ending in '/', that join tokens may give an identity under (repeatable), e.g. spiffe://omega.local/nodes/. Under --require-auth POST /v1/join-tokens is refused until one is set. A --domain-root-admin or --ui-proxy ID is refused whatever the prefix. See docs/join-token.md.")
 	cmd.Flags().DurationVar(&upstreamCAGrace, "upstream-ca-grace", 0,
 		"with --ca-backend=vault-pki, step-ca or aws-pca, how long a CA the issuer stops publishing stays in Omega's served bundle, so SVIDs it signed keep verifying for peers through a rotation (never past the CA's expiry), e.g. 24h. Off by default: Omega cannot tell a rotation from a revocation, so a CA kept this way stays trusted even if the issuer withdrew it because it was compromised, until --upstream-ca-distrust drops it.")
 	cmd.Flags().StringVar(&upstreamCADistrustFile, "upstream-ca-distrust", "",
@@ -939,6 +949,27 @@ func newServerCommand() *cobra.Command {
 
 // parseUIProxies checks the --ui-proxy flags against the rest of the
 // configuration and returns the canonical SPIFFE IDs.
+// parseJoinTokenPrefixes checks --join-token-id-prefix: each must be a
+// path in the trust domain ending in '/', so a prefix matches whole path
+// segments (spiffe://td/nodes/ does not match spiffe://td/nodesX).
+func parseJoinTokenPrefixes(specs []string, trustDomain string) ([]string, error) {
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		s = strings.TrimSpace(s)
+		id, err := spiffeid.FromString(strings.TrimSuffix(s, "/"))
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("--join-token-id-prefix %q: %w", s, err)
+		case !strings.HasSuffix(s, "/") || id.Path() == "":
+			return nil, fmt.Errorf("--join-token-id-prefix %q must be a path ending in '/', e.g. spiffe://%s/nodes/", s, trustDomain)
+		case id.TrustDomain().Name() != trustDomain:
+			return nil, fmt.Errorf("--join-token-id-prefix %q is not in trust domain %q", s, trustDomain)
+		}
+		out = append(out, id.String()+"/")
+	}
+	return out, nil
+}
+
 func parseUIProxies(specs, rootAdmins []string, requireAuth, haveOIDC bool, source identity.SourceKind) ([]string, error) {
 	if !requireAuth {
 		return nil, errors.New("--ui-proxy requires --require-auth: a proxy is recognised by its mTLS X.509-SVID")

@@ -29,6 +29,11 @@ type JoinToken struct {
 // a used token's row is gone, so they look the same.
 var ErrJoinTokenInvalid = errors.New("join token is unknown, expired or already used")
 
+// ErrJoinTokenUnverified is returned by ConsumeJoinToken for a stored
+// row whose MAC does not verify under the audit keyring: a sign that
+// someone wrote the table behind the API.
+var ErrJoinTokenUnverified = errors.New("stored join token does not verify under the audit keyring")
+
 // JoinTokenID is the store key of a join token secret.
 func JoinTokenID(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
@@ -95,19 +100,35 @@ func (s *Store) CreateJoinToken(ctx context.Context, t JoinToken, ev AuditEvent)
 	return ev, nil
 }
 
+// JoinTokenRedemption decides a redemption of a token that exists and
+// has not expired. It returns the audit event that records it, or an
+// error, which leaves the token unspent.
+type JoinTokenRedemption func(JoinToken) (AuditEvent, error)
+
 // ConsumeJoinToken redeems the token whose ID is id: it deletes the row
-// and returns it, unless the token had expired by now. Of two
-// concurrent calls for one token only one gets it, since only one
-// delete removes the row. An expired token is deleted too. With an
-// audit keyring a row whose MAC does not verify is refused and left in
-// place for inspection.
-func (s *Store) ConsumeJoinToken(ctx context.Context, id string, now time.Time) (JoinToken, error) {
+// and, in the same transaction, appends the event redeem returns, so a
+// token is never spent without a record. Of two concurrent calls for
+// one token only one gets it, since only one delete removes the row. An
+// expired token is deleted without an event and ErrJoinTokenInvalid
+// returned. With an audit keyring a row whose MAC does not verify is
+// refused with ErrJoinTokenUnverified and left in place for inspection.
+func (s *Store) ConsumeJoinToken(ctx context.Context, id string, now time.Time, redeem JoinTokenRedemption) (JoinToken, AuditEvent, error) {
 	if !s.IsLeader() {
-		return JoinToken{}, ErrNotLeader
+		return JoinToken{}, AuditEvent{}, ErrNotLeader
 	}
+	auditMu.Lock()
+	defer auditMu.Unlock()
+	t, ev, err := s.consumeJoinToken(ctx, id, now, redeem)
+	if err == nil {
+		s.auditCommitted()
+	}
+	return t, ev, err
+}
+
+func (s *Store) consumeJoinToken(ctx context.Context, id string, now time.Time, redeem JoinTokenRedemption) (JoinToken, AuditEvent, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return JoinToken{}, fmt.Errorf("begin: %w", err)
+		return JoinToken{}, AuditEvent{}, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	var (
@@ -119,10 +140,10 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, id string, now time.Time) 
 		s.rebind(`SELECT spiffe_id, created_by, created_at, expires_at, key_id, mac FROM join_tokens WHERE id = ?`), id,
 	).Scan(&t.SPIFFEID, &t.CreatedBy, &created, &expires, &keyID, &mac)
 	if errors.Is(err, sql.ErrNoRows) {
-		return JoinToken{}, ErrJoinTokenInvalid
+		return JoinToken{}, AuditEvent{}, ErrJoinTokenInvalid
 	}
 	if err != nil {
-		return JoinToken{}, fmt.Errorf("query join token: %w", err)
+		return JoinToken{}, AuditEvent{}, fmt.Errorf("query join token: %w", err)
 	}
 	t.CreatedAt = time.Unix(0, created).UTC()
 	t.ExpiresAt = time.Unix(0, expires).UTC()
@@ -130,21 +151,31 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, id string, now time.Time) 
 		secret, ok := s.auditKeyring.lookup(keyID)
 		if !ok || !hmac.Equal([]byte(mac), []byte(joinTokenMAC(secret, t))) {
 			slog.Warn("storage: refusing a stored join token whose MAC does not verify", "id", id, "key_id", keyID)
-			return JoinToken{}, ErrJoinTokenInvalid
+			return JoinToken{}, AuditEvent{}, ErrJoinTokenUnverified
 		}
 	}
 	res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM join_tokens WHERE id = ?`), id)
 	if err != nil {
-		return JoinToken{}, fmt.Errorf("delete join token: %w", err)
+		return JoinToken{}, AuditEvent{}, fmt.Errorf("delete join token: %w", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return JoinToken{}, ErrJoinTokenInvalid
-	}
-	if err := tx.Commit(); err != nil {
-		return JoinToken{}, fmt.Errorf("commit: %w", err)
+		return JoinToken{}, AuditEvent{}, ErrJoinTokenInvalid
 	}
 	if !now.Before(t.ExpiresAt) {
-		return JoinToken{}, ErrJoinTokenInvalid
+		if err := tx.Commit(); err != nil {
+			return JoinToken{}, AuditEvent{}, fmt.Errorf("commit: %w", err)
+		}
+		return JoinToken{}, AuditEvent{}, ErrJoinTokenInvalid
 	}
-	return t, nil
+	ev, err := redeem(t)
+	if err != nil {
+		return JoinToken{}, AuditEvent{}, err
+	}
+	if ev, err = s.appendAuditTx(ctx, tx, ev); err != nil {
+		return JoinToken{}, AuditEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return JoinToken{}, AuditEvent{}, fmt.Errorf("commit: %w", err)
+	}
+	return t, ev, nil
 }

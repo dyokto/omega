@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -57,14 +58,47 @@ type JoinTokenAttestResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// WithJoinTokenIDPrefixes limits the SPIFFE IDs a join token may be
+// created for to those under one of prefixes (each ending in "/"), e.g.
+// spiffe://omega.local/nodes/. Under --require-auth join tokens are
+// refused until at least one prefix is set, so a token cannot name an
+// arbitrary identity in the trust domain.
+func (s *Server) WithJoinTokenIDPrefixes(prefixes []string) *Server {
+	s.joinTokenPrefixes = slices.Clone(prefixes)
+	return s
+}
+
 // mayCreateJoinToken reports why the caller may not create a join token,
-// or "" when it may. A token is worth an SVID for any SPIFFE ID in the
-// trust domain, so under --require-auth only a --domain-root-admin may
-// create one, as only it may change stored policies. Without
-// --require-auth POST /v1/svid is open anyway and a token adds nothing.
+// or "" when it may. Under --require-auth only a --domain-root-admin may
+// create one. Without --require-auth POST /v1/svid is open anyway and a
+// token adds nothing.
 func (s *Server) mayCreateJoinToken(caller string) string {
 	if s.requireAuth && (caller == "" || !slices.Contains(s.domains.rootAdmins, caller)) {
 		return "caller is not a --domain-root-admin"
+	}
+	return ""
+}
+
+// joinTokenIDRefusal reports why id may not be the identity a join token
+// gives, or "". It is checked when the token is created and again when
+// it is redeemed, so a token created before the configuration changed,
+// or a row written behind the API, cannot give a refused identity.
+//
+// A token is a bearer credential for its identity, and the SVID it buys
+// renews itself, so it must not name a principal that holds authority
+// of its own: a root admin or a --ui-proxy. Under --require-auth the
+// identity must also be under a --join-token-id-prefix, which an
+// operator sets to the part of the trust domain that names nodes.
+func (s *Server) joinTokenIDRefusal(id string) string {
+	switch {
+	case slices.Contains(s.domains.rootAdmins, id):
+		return "spiffe_id is a --domain-root-admin"
+	case slices.Contains(s.uiProxy.Proxies, id):
+		return "spiffe_id is a --ui-proxy"
+	case len(s.joinTokenPrefixes) == 0 && s.requireAuth:
+		return "join tokens need --join-token-id-prefix under --require-auth"
+	case len(s.joinTokenPrefixes) > 0 && !slices.ContainsFunc(s.joinTokenPrefixes, func(p string) bool { return strings.HasPrefix(id, p) }):
+		return "spiffe_id is not under a --join-token-id-prefix"
 	}
 	return ""
 }
@@ -75,12 +109,15 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := CallerSPIFFEID(r.Context())
-	if reason := s.mayCreateJoinToken(caller); reason != "" {
+	deny := func(reason string) {
 		s.audit(r.Context(), storage.AuditEvent{
 			Kind: "join_token.create", Actor: caller, Subject: req.SPIFFEID, Decision: "deny",
 			Payload: mustJSON(map[string]string{"reason": reason}),
 		})
 		writeErr(w, http.StatusForbidden, errors.New(reason))
+	}
+	if reason := s.mayCreateJoinToken(caller); reason != "" {
+		deny(reason)
 		return
 	}
 	id, err := spiffeid.FromString(req.SPIFFEID)
@@ -90,6 +127,10 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if !id.MemberOf(s.ca.TrustDomain()) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("spiffe_id %q is not in trust domain %q", id, s.ca.TrustDomain()))
+		return
+	}
+	if reason := s.joinTokenIDRefusal(id.String()); reason != "" {
+		deny(reason)
 		return
 	}
 	ttl := DefaultJoinTokenTTL
@@ -134,10 +175,21 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, CreateJoinTokenResponse{Token: secret, ID: t.ID, SPIFFEID: t.SPIFFEID, ExpiresAt: t.ExpiresAt})
 }
 
+// errJoinTokenIDRefused is a stored token whose identity the current
+// configuration no longer allows (joinTokenIDRefusal).
+var errJoinTokenIDRefused = errors.New("join token refused")
+
 // attestJoinToken redeems a join token for an X.509-SVID. The CSR is
 // checked before the token is spent, so a malformed request does not
-// burn it; once spent, the token is gone even if issuance then fails,
-// as SPIRE's join_token node attestor deletes it before signing.
+// burn it. Spending the token and its `ok` audit row commit together;
+// once spent, the token is gone even if issuance then fails, as SPIRE's
+// join_token node attestor deletes it before signing.
+//
+// The route is reachable without a client certificate, so refusals of
+// unknown or expired tokens are audited at most once per
+// refusalAuditWindow, counting the ones in between; a row that does not
+// verify under the audit keyring, and a token whose identity is now
+// refused, are always audited.
 func (s *Server) attestJoinToken(w http.ResponseWriter, r *http.Request) {
 	var req JoinTokenAttestRequest
 	if !decodeJSONBody(w, r, &req) {
@@ -153,20 +205,45 @@ func (s *Server) attestJoinToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenID := storage.JoinTokenID(req.Token)
-	t, err := s.store.ConsumeJoinToken(r.Context(), tokenID, time.Now())
+	var refused string
+	t, _, err := s.store.ConsumeJoinToken(r.Context(), tokenID, time.Now(), func(t storage.JoinToken) (storage.AuditEvent, error) {
+		if refused = s.joinTokenIDRefusal(t.SPIFFEID); refused != "" {
+			return storage.AuditEvent{}, errJoinTokenIDRefused
+		}
+		ev := storage.AuditEvent{
+			Kind: "attest.join_token", Subject: t.SPIFFEID, Decision: "ok",
+			Payload: mustJSON(map[string]any{"id": tokenID, "created_by": t.CreatedBy}),
+		}
+		if s.auditFault != nil {
+			if err := s.auditFault(ev); err != nil {
+				return storage.AuditEvent{}, err
+			}
+		}
+		return ev, nil
+	})
 	switch {
+	case err == nil:
+		metrics.AuditAppended.WithLabelValues("attest.join_token").Inc()
 	case errors.Is(err, storage.ErrJoinTokenInvalid):
-		s.audit(r.Context(), storage.AuditEvent{
-			Kind: "attest.join_token", Decision: "deny",
-			Payload: mustJSON(map[string]string{"id": tokenID, "error": err.Error()}),
-		})
+		s.auditLimited(r.Context(), "attest.join_token\x00invalid", storage.AuditEvent{Kind: "attest.join_token", Decision: "deny"},
+			map[string]any{"id": tokenID, "error": err.Error()})
 		writeErr(w, http.StatusUnauthorized, err)
+		return
+	case errors.Is(err, storage.ErrJoinTokenUnverified):
+		s.audit(r.Context(), storage.AuditEvent{Kind: "attest.join_token", Decision: "deny",
+			Payload: mustJSON(map[string]string{"id": tokenID, "error": err.Error()})})
+		writeErr(w, http.StatusUnauthorized, storage.ErrJoinTokenInvalid)
+		return
+	case errors.Is(err, errJoinTokenIDRefused):
+		s.audit(r.Context(), storage.AuditEvent{Kind: "attest.join_token", Decision: "deny",
+			Payload: mustJSON(map[string]string{"id": tokenID, "error": refused})})
+		writeErr(w, http.StatusForbidden, errors.New(refused))
 		return
 	case errors.Is(err, storage.ErrNotLeader):
 		w.Header().Set("Retry-After", "1")
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
-	case err != nil:
+	default:
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -186,10 +263,6 @@ func (s *Server) attestJoinToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("the join token was spent but issuance failed: %w", err))
 		return
 	}
-	s.audit(r.Context(), storage.AuditEvent{
-		Kind: "attest.join_token", Subject: id.String(), Decision: "ok",
-		Payload: mustJSON(map[string]any{"id": tokenID, "created_by": t.CreatedBy, "not_after": svid.notAfter}),
-	})
 	writeJSON(w, http.StatusOK, JoinTokenAttestResponse{
 		SPIFFEID: id.String(), SVID: svid.cert, Bundle: svid.bundle, ExpiresAt: svid.notAfter,
 	})

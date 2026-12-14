@@ -14,6 +14,11 @@ func TestJoinTokens(t *testing.T) { exerciseJoinTokens(t, newStore(t)) }
 
 func TestPostgresJoinTokens(t *testing.T) { exerciseJoinTokens(t, openPostgresStore(t)) }
 
+// redeemOK records a redemption under kind attest.join_token.
+func redeemOK(t storage.JoinToken) (storage.AuditEvent, error) {
+	return storage.AuditEvent{Kind: "attest.join_token", Subject: t.SPIFFEID, Decision: "ok"}, nil
+}
+
 func exerciseJoinTokens(t *testing.T, s *storage.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,14 +40,14 @@ func exerciseJoinTokens(t *testing.T, s *storage.Store) {
 	if err := create("bad", "spiffe://td/nodes/n1", 0); err == nil {
 		t.Fatal("a token that expires when it is created must be refused")
 	}
-	got, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now)
-	if err != nil || got.SPIFFEID != "spiffe://td/nodes/n1" || got.CreatedBy != "spiffe://td/admin" || !got.ExpiresAt.Equal(now.Add(time.Minute)) {
+	got, ev, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now, redeemOK)
+	if err != nil || ev.Seq == 0 || ev.Kind != "attest.join_token" || got.SPIFFEID != "spiffe://td/nodes/n1" || got.CreatedBy != "spiffe://td/admin" || !got.ExpiresAt.Equal(now.Add(time.Minute)) {
 		t.Fatalf("consume: %+v %v", got, err)
 	}
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now, redeemOK); !errors.Is(err, storage.ErrJoinTokenInvalid) {
 		t.Fatalf("second use: %v", err)
 	}
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("never"), now); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("never"), now, redeemOK); !errors.Is(err, storage.ErrJoinTokenInvalid) {
 		t.Fatalf("unknown: %v", err)
 	}
 
@@ -51,11 +56,26 @@ func exerciseJoinTokens(t *testing.T, s *storage.Store) {
 	if err := create("old", "spiffe://td/nodes/n2", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("old"), now.Add(time.Minute)); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("old"), now.Add(time.Minute), redeemOK); !errors.Is(err, storage.ErrJoinTokenInvalid) {
 		t.Fatalf("expired: %v", err)
 	}
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("old"), now); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("old"), now, redeemOK); !errors.Is(err, storage.ErrJoinTokenInvalid) {
 		t.Fatalf("expired token kept: %v", err)
+	}
+
+	// A redemption refused by the caller leaves the token unspent, and
+	// one whose audit row fails is rolled back too.
+	if err := create("kept", "spiffe://td/nodes/n5", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	refuse := errors.New("refused")
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("kept"), now, func(storage.JoinToken) (storage.AuditEvent, error) {
+		return storage.AuditEvent{}, refuse
+	}); !errors.Is(err, refuse) {
+		t.Fatalf("refused redemption: %v", err)
+	}
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("kept"), now, redeemOK); err != nil {
+		t.Fatalf("the refused token must still be redeemable: %v", err)
 	}
 
 	// Concurrent redemptions: exactly one wins.
@@ -69,7 +89,7 @@ func exerciseJoinTokens(t *testing.T, s *storage.Store) {
 	)
 	for range 8 {
 		wg.Go(func() {
-			if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("race"), now); err == nil {
+			if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("race"), now, redeemOK); err == nil {
 				mu.Lock()
 				wins++
 				mu.Unlock()
@@ -86,7 +106,7 @@ func exerciseJoinTokens(t *testing.T, s *storage.Store) {
 	if err := create("follower", "spiffe://td/nodes/n4", time.Minute); !errors.Is(err, storage.ErrNotLeader) {
 		t.Fatalf("create on a follower: %v", err)
 	}
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now); !errors.Is(err, storage.ErrNotLeader) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("one"), now, redeemOK); !errors.Is(err, storage.ErrNotLeader) {
 		t.Fatalf("consume on a follower: %v", err)
 	}
 	s.SetLeaderForTest(false, false)
@@ -109,19 +129,19 @@ func TestJoinTokenMAC(t *testing.T) {
 	// it could have been inserted by anyone who can write the database.
 	create("unkeyed")
 	s.UseAuditKeyring(upstreamCAKeyring(t, "k1", 1))
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("unkeyed"), now); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("unkeyed"), now, redeemOK); !errors.Is(err, storage.ErrJoinTokenUnverified) {
 		t.Fatalf("unkeyed row under a keyring: %v", err)
 	}
 
 	create("keyed")
 	create("forged")
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("keyed"), now); err != nil {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("keyed"), now, redeemOK); err != nil {
 		t.Fatalf("keyed row: %v", err)
 	}
 	// The same key id with a different secret stands in for a row MAC'd
 	// by someone without the real key.
 	s.UseAuditKeyring(upstreamCAKeyring(t, "k1", 2))
-	if _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("forged"), now); !errors.Is(err, storage.ErrJoinTokenInvalid) {
+	if _, _, err := s.ConsumeJoinToken(ctx, storage.JoinTokenID("forged"), now, redeemOK); !errors.Is(err, storage.ErrJoinTokenUnverified) {
 		t.Fatalf("row with a MAC that does not verify: %v", err)
 	}
 }
