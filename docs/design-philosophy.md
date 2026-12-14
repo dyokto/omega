@@ -91,6 +91,10 @@ system; it's an internal architectural choice). The cost - schema
 evolution friction, query difficulty, and a learning curve on the
 operator side - has no offsetting Core or Plugin requirement. Killed.
 
+### Replaying state from the audit chain
+
+Rule 1 fires: the hash-chain format and the payloads in it are a wire format Omega produces, and reading them back to answer "what were the domains and policies at row N" is the same kind of tool as verifying the chain. It is not the event sourcing killed above: the database stays the record, nothing at runtime reads replayed state, and no row is written for the sake of replay. Core, as a read-only CLI. See [ADR 0033](adr/0033-audit-replay.md).
+
 ### Raft consensus inside the omega binary
 
 Rule 3 fires partially (replication is an upstream concern), but the

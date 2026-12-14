@@ -105,8 +105,38 @@ The chain is never repaired in place. Recomputing hashes over edited or missing 
 
 Restoring the database from a backup taken before the change is the other way to get a chain that verifies from `GENESIS`, but it also rolls back domains, groups, stored policies and everything else written since. Only the audit rows written in between can be recovered, from the forwarded copies, and they cannot be put back into the chain with their original hashes.
 
+## Replaying state as of a point in the chain
+
+`omega audit replay` rebuilds the domains or the stored policies as they were at a point in the chain, from the chain alone, and prints them as `GET /v1/domains` and `GET /v1/policies` list them:
+
+```bash
+# Through a seq: the state right after row 1042 was written.
+omega audit replay domains --at 1042 --server https://omega.example:8443 \
+  --server-ca ca.pem --client-cert admin.pem --client-key admin-key.pem
+
+# Up to a time, on a copy of the database kept as evidence.
+omega audit replay policies --at 2026-12-01T09:00:00Z \
+  --db evidence.db --audit-hmac-key-file /etc/omega/audit-keyring.json
+```
+
+The output is `{"as_of": {"seq", "ts", "hash"}, "items": [...]}`, where `as_of` is the last row applied. Without `--at` the whole chain is replayed, and the result should equal the live list; when it does not, the database was changed behind the API. With a time, the rows are applied in `seq` order up to the first one written after it, so the result is always a prefix of the chain.
+
+What it can rebuild is what the rows carry:
+
+| Resource | Rows | What comes back |
+| --- | --- | --- |
+| Domains | `domain.create`, `domain.delete`, `domain.admin.add`, `domain.admin.remove` | Every field, admins included. A `reverted` row undoes what its change row did, as the server undid it in the database. |
+| Stored policies | `policy.create`, `policy.update`, `policy.delete` | Id, version, digest, ETag, and who created and last changed it, and when. Not the text, which the rows do not carry; the digest identifies it. Policies read from `--policy-dir` are not in the chain. |
+
+Groups are not replayed: `group.create` does not record the group's description, and SCIM changes membership without a row per group. Rows of the stored policies written before this release record their time a moment after the policy row's `created_at` or `updated_at`, so those two fields can differ from the live list by that moment.
+
+Before it applies anything, the replay checks that the rows it read chain from `GENESIS`, and has them verified as `omega audit verify` does (by the server, or in the database with `--db`), anchored on the last row it read. It refuses when the chain is broken at or before that row, or when the next row's `prev_hash` does not match it, which is how a rewritten last row shows. A break after that is reported by `omega audit verify` and does not stop a replay of the rows before it, so the state before a tampered row can still be read.
+
+The replay only reads. The database is the record of the current state, and nothing in the server reads replayed state; see [ADR 0033](adr/0033-audit-replay.md).
+
 ## Limits
 
 - Without a keyring, an attacker who can write the database can rewrite the chain from any row to the end so that it verifies; only a checkpoint kept elsewhere, or a forwarded copy, shows it.
 - Rows deleted from the end are caught only against a checkpoint, and only down to that checkpoint.
 - `--from-seq` trusts the hash it is given. Take it from the recorded break, not from the database at the time of a later check.
+- A replay is only as good as the chain: without a keyring, rows rewritten from some point to the end replay as written.
