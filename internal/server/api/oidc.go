@@ -75,12 +75,11 @@ func (s *Server) exchangeOIDC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Anything else is a token-validation failure (signature,
-		// iss, aud, exp). Audit as a deny and answer 401.
-		s.audit(r.Context(), storage.AuditEvent{
-			Kind:     "oidc.exchange",
-			Decision: "deny",
-			Payload:  mustJSON(map[string]string{"idp": req.IDP, "error": err.Error()}),
-		})
+		// iss, aud, exp). Audit as a deny, at most one row per IdP and
+		// window since the route needs no client certificate
+		// (auditLimited), and answer 401. The IdP is a configured one.
+		s.auditLimited(r.Context(), "oidc.exchange\x00"+req.IDP, storage.AuditEvent{Kind: "oidc.exchange", Decision: "deny"},
+			map[string]any{"idp": req.IDP, "error": err.Error()})
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}

@@ -246,13 +246,34 @@ func (l *refusalLimiter) allow(caller string, now time.Time) (bool, int) {
 		if len(l.callers) >= l.max {
 			if now.Sub(l.warned) >= l.window {
 				l.warned = now
-				slog.Warn("ui proxy refusal limiter is full; auditing every refusal from new callers", "tracked", len(l.callers))
+				slog.Warn("refusal limiter is full; auditing every refusal from new callers", "tracked", len(l.callers))
 			}
 			return true, 0
 		}
 	}
 	l.callers[caller] = &refusalState{until: now.Add(l.window)}
 	return true, suppressed
+}
+
+// auditLimited appends ev, with payload, as a refusal under key at most
+// once per refusalAuditWindow; the row after a quiet spell carries the
+// count of refusals suppressed in between. It is for refusals on routes
+// an unauthenticated caller can reach, where every attempt appending a
+// row would let anyone grow the audit chain at will. key must come from
+// a bounded set (a fixed name per kind of refusal).
+func (s *Server) auditLimited(ctx context.Context, key string, ev storage.AuditEvent, payload map[string]any) {
+	ok, suppressed := s.refusals.allow(key, time.Now())
+	if !ok {
+		slog.Debug("refusal audit suppressed", "kind", ev.Kind, "key", key)
+		return
+	}
+	if suppressed > 0 {
+		payload["suppressed"] = suppressed
+	}
+	ev.Payload = mustJSON(payload)
+	if err := s.appendAudit(ctx, ev); err != nil {
+		s.refusals.unrecorded(key, suppressed+1, !errors.Is(err, storage.ErrNotLeader))
+	}
 }
 
 // unrecorded keeps n refusals for the next row when the audit row could

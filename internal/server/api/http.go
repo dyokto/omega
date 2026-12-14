@@ -776,11 +776,10 @@ func (s *Server) attestK8s(w http.ResponseWriter, r *http.Request) {
 		// it is not a security event, and counting it as deny would
 		// skew the rejection rate operators chart against).
 		if errors.Is(err, attest.ErrTokenRejected) {
-			s.audit(r.Context(), storage.AuditEvent{
-				Kind:     "attest.k8s",
-				Decision: "deny",
-				Payload:  mustJSON(map[string]string{"error": err.Error()}),
-			})
+			// Reachable without a client certificate: at most one deny
+			// row per window (auditLimited).
+			s.auditLimited(r.Context(), "attest.k8s\x00rejected", storage.AuditEvent{Kind: "attest.k8s", Decision: "deny"},
+				map[string]any{"error": err.Error()})
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
