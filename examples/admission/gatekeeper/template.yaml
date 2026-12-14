@@ -1,0 +1,77 @@
+# Who may reach the Omega agent's Workload API socket.
+#
+# The agent attests a caller by its UID (agent.uidMap), or by its pod with
+# the Kubernetes workload attestor; it cannot tell which pod mounted the
+# socket. A pod reaches the socket in two ways, and this template limits
+# both:
+#
+#   * a csi.spiffe.io volume (the chart's csi.enabled): only namespaces in
+#     parameters.csiNamespaces may mount one (threat model S4);
+#   * a hostPath volume on the socket directory, one of its parents, or a
+#     path under it: refused everywhere the constraint applies. A pod that
+#     can write the directory can replace agent.sock and answer Workload
+#     API calls in the agent's place. Exempt the agent's own namespace in
+#     the constraint's match.excludedNamespaces.
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: omegaworkloadapiaccess
+spec:
+  crd:
+    spec:
+      names:
+        kind: OmegaWorkloadAPIAccess
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            socketHostPaths:
+              description: Host directories that hold the agent's socket (agent.hostSocketPath).
+              type: array
+              items:
+                type: string
+            csiNamespaces:
+              description: Namespaces whose pods may mount csi.spiffe.io volumes.
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      code:
+        - engine: Rego
+          source:
+            version: "v1"
+            rego: |
+              package omegaworkloadapiaccess
+
+              violation contains {"msg": msg} if {
+                some vol in input.review.object.spec.volumes
+                vol.csi.driver == "csi.spiffe.io"
+                ns := input.review.object.metadata.namespace
+                not ns in {n | some n in input.parameters.csiNamespaces}
+                msg := sprintf("volume %q mounts the Omega Workload API through csi.spiffe.io; namespace %q is not in csiNamespaces", [vol.name, ns])
+              }
+
+              violation contains {"msg": msg} if {
+                some vol in input.review.object.spec.volumes
+                host := clean(vol.hostPath.path)
+                some dir in input.parameters.socketHostPaths
+                overlaps(host, clean(dir))
+                msg := sprintf("volume %q mounts hostPath %q, which overlaps the Omega agent's socket directory %q; mount the Workload API with a csi.spiffe.io volume instead", [vol.name, vol.hostPath.path, dir])
+              }
+
+              # "/run//omega/." -> "/run/omega"; "/" -> "". Kubernetes
+              # already refuses ".." in a hostPath.
+              clean(p) := concat("", ["/", concat("/", segments(p))]) if count(segments(p)) > 0
+
+              clean(p) := "" if count(segments(p)) == 0
+
+              segments(p) := [s | some s in split(p, "/"); s != ""; s != "."]
+
+              overlaps(a, b) if a == b
+
+              # The hostPath is the root or a parent of the socket directory.
+              overlaps(a, b) if startswith(b, concat("", [a, "/"]))
+
+              # The hostPath is inside the socket directory.
+              overlaps(a, b) if startswith(a, concat("", [b, "/"]))

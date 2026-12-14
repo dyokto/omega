@@ -1,0 +1,30 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: omega-certificate-spiffe-id
+policies:
+  - omega-certificate-spiffe-id.yaml
+resources:
+  - resources.yaml
+results:
+  - isValidatingPolicy: true
+    policy: omega-certificate-spiffe-id
+    kind: Certificate
+    resources:
+      - payments/ledger
+    result: pass
+  - isValidatingPolicy: true
+    policy: omega-certificate-spiffe-id
+    kind: Certificate
+    resources:
+      - payments/steal-media-web
+      - pay/prefix-trick
+      - payments/no-uris
+      - payments/second-uri
+    result: fail
+  - isValidatingPolicy: true
+    policy: omega-certificate-spiffe-id
+    kind: Certificate
+    resources:
+      - payments/public-site
+    result: skip
