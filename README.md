@@ -15,7 +15,7 @@ Omega issues or consumes SPIFFE identities, decides what each one may do with an
 </picture>
 
 > [!IMPORTANT]
-> Omega is pre-alpha and before 1.0: breaking changes bump the minor version and are listed in CHANGELOG.md. It has not been run in production by anyone we know of.
+> Omega is pre-alpha: breaking changes bump the minor version and are listed in CHANGELOG.md. We know of no production deployment.
 
 ## Try it
 
