@@ -28,6 +28,7 @@ replace them.
 | L7 proxy / mTLS data plane             | no         | Istio, Linkerd, Envoy ext\_authz          |
 | Log analytics, alerting, SIEM          | no         | Splunk, Elastic, Grafana Loki, Sentry     |
 | Agent runtime (LLM tool exec)          | no         | MCP servers, LangChain, A2A SDK           |
+| Developer portal (service catalog)     | no         | Backstage, with `backstage-plugin-omega`  |
 | CRL / OCSP / OCSP Stapling             | no         | Short-lived SVIDs (rotation = revocation) |
 
 The rest of this page expands each "no" with the reasoning, and points
@@ -221,6 +222,19 @@ Omega is the policy gate.
 
 Concretely, Omega will not ship an LLM client, a tool registry, or a
 prompt template system.
+
+## Omega is not a developer portal
+
+Backstage and similar portals own the **service catalog**: who owns a
+service, where its docs live, what it depends on. Omega ships an admin
+UI for its own state, not a catalog.
+
+[dyokto/backstage-plugin-omega](https://github.com/dyokto/backstage-plugin-omega)
+shows, on a Backstage catalog entity annotated with its SPIFFE ID or
+Omega domain, where Omega places the workload and which Cedar policies
+name it. Its backend plugin reads the policy bundle as a
+`--decision-recorder`, with its own client certificate; the browser never
+talks to Omega.
 
 ## Out of scope, full stop
 
