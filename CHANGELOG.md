@@ -15,7 +15,6 @@ changes (see [SECURITY.md](SECURITY.md)).
 ### Security
 
 - **Raised the Go requirement to 1.26.12 and `golang.org/x/net` to v0.64.0** for GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and `x/net`, and GO-2026-7037 and GO-2026-7039 in `mime/multipart`. The builder images move to `golang:1.27.5-alpine` so the published image is built with the fixed toolchain.
-||||||| parent of 51f6a21 (docs: split admission decisions between Kyverno/Gatekeeper and Omega)
 
 ## [0.17.0] - 2026-12-06
 
