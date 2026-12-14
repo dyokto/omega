@@ -26,6 +26,7 @@ import (
 
 	"github.com/dyokto/omega/internal/agent/attestor"
 	k8sattestor "github.com/dyokto/omega/internal/agent/attestor/k8s"
+	"github.com/dyokto/omega/internal/agent/enroll"
 	"github.com/dyokto/omega/internal/agent/localpdp"
 	"github.com/dyokto/omega/internal/agent/workloadapi"
 	"github.com/dyokto/omega/internal/server/tracing"
@@ -54,6 +55,7 @@ func newAgentCommand() *cobra.Command {
 		k8sTemplate     string
 		k8sNode         string
 		kubeconfig      string
+		joinToken       string
 	)
 
 	cmd := &cobra.Command{
@@ -70,7 +72,12 @@ With --k8s-workload-attestor (Linux), a peer running in a pod on this
 node is instead identified by its pod: the agent reads the peer's
 cgroup, looks the pod up in kube-apiserver and renders
 --k8s-workload-svid-template. It is meant for development and
-evaluation, not as a production workload attestor.`,
+evaluation, not as a production workload attestor.
+
+With --join-token the agent gets its own SVID, the one it presents to
+the control plane, by redeeming a single-use token from
+'omega join-token create'. The SVID is written to --client-cert and
+--client-key and renewed there before it expires.`,
 		RunE: func(c *cobra.Command, _ []string) error {
 			mapping, err := parseMappings(mappings)
 			if err != nil {
@@ -107,9 +114,18 @@ evaluation, not as a production workload attestor.`,
 			}()
 
 			var pdpFailed chan error
+			var agentSVID *x509.Certificate
+			if joinToken != "" {
+				if agentSVID, err = enrollAgent(ctx, serverURL, serverCA, clientCert, clientKey, joinToken); err != nil {
+					return err
+				}
+			}
 			transport, err := controlPlaneTransport(serverURL, serverCA, clientCert, clientKey)
 			if err != nil {
 				return err
+			}
+			if agentSVID != nil {
+				go enroll.Keep(ctx, &http.Client{Transport: transport, Timeout: 10 * time.Second}, serverURL, agentSVID, clientCert, clientKey, 10*time.Second)
 			}
 
 			if bundleKey != "" && pdpAddr == "" {
@@ -211,6 +227,7 @@ evaluation, not as a production workload attestor.`,
 	cmd.Flags().StringVar(&serverCA, "server-ca", "", "PEM bundle that verifies the control plane's TLS certificate (https --server). Empty uses the system roots.")
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "PEM client certificate (an X.509-SVID) the agent presents to the control plane; needed when the server runs with --require-auth")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "PEM private key for --client-cert")
+	cmd.Flags().StringVar(&joinToken, "join-token", "", "a join token from 'omega join-token create': redeemed once for the agent's own SVID, which is written to --client-cert and --client-key and renewed there. Ignored while those files hold an unexpired SVID.")
 	cmd.Flags().StringVar(&pdpAddr, "local-pdp-addr", "", "serve an AuthZEN evaluation endpoint on this address (e.g. 127.0.0.1:8181), deciding locally from the control plane's policy bundle and shipping every decision to its audit chain. Empty disables it.")
 	cmd.Flags().DurationVar(&pdpSync, "policy-sync-interval", 10*time.Second, "how often the local PDP re-fetches the policy bundle")
 	cmd.Flags().DurationVar(&pdpMaxAge, "policy-max-age", time.Minute, "the local PDP refuses to decide (503) when its last successful bundle sync is older than this")
@@ -278,6 +295,33 @@ func checkLocalPDP(addr string, allowRemote bool, serverURL, serverCA, clientCer
 		return fmt.Errorf("--local-pdp-addr %q is not a loopback address; pass --local-pdp-allow-remote to expose the unauthenticated endpoint", addr)
 	}
 	return nil
+}
+
+// enrollAgent returns the agent's own SVID for --join-token: the one in
+// --client-cert if it is still valid, or else one the token is redeemed
+// for, written there. The token is a bearer credential, so it is only
+// sent over https.
+func enrollAgent(ctx context.Context, serverURL, serverCA, certFile, keyFile, token string) (*x509.Certificate, error) {
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("--join-token needs --client-cert and --client-key: the agent keeps the SVID it redeems the token for there")
+	}
+	if u, err := url.Parse(serverURL); err != nil || u.Scheme != "https" {
+		return nil, errors.New("--join-token needs an https --server: the token is a bearer credential")
+	}
+	if leaf, err := enroll.Load(certFile, keyFile, time.Now()); err == nil {
+		fmt.Fprintf(os.Stderr, "omega agent: using the SVID in --client-cert (%s, expires %s); --join-token is not redeemed\n", leaf.URIs[0], leaf.NotAfter.Format(time.RFC3339))
+		return leaf, nil
+	}
+	rt, err := controlPlaneTransport(serverURL, serverCA, "", "")
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := enroll.Redeem(ctx, &http.Client{Transport: rt, Timeout: 10 * time.Second}, strings.TrimRight(serverURL, "/"), token, certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("--join-token: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "omega agent: redeemed --join-token for %s (expires %s)\n", leaf.URIs[0], leaf.NotAfter.Format(time.RFC3339))
+	return leaf, nil
 }
 
 // newK8sWorkloadAttestor builds the --k8s-workload-attestor attestor,
