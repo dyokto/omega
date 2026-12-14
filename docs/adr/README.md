@@ -83,3 +83,4 @@ index to avoid collisions.
 | [0023](0023-ui-proxy-acts-for-signed-in-people.md) | A web UI acts for signed-in people through their JWT-SVIDs | Accepted |
 | [0024](0024-delegated-tokens-are-access-tokens.md) | Delegated tokens are RFC 9068 access tokens with RFC 8693 `act` | Accepted |
 | [0025](0025-federation-endpoint-failover.md) | Fail over between a federated peer's bundle endpoints | Accepted |
+| [0026](0026-id-jag-default-resources.md) | ID-JAGs without a `resource` claim use the IdP's configured resources | Accepted |

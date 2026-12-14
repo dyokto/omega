@@ -79,8 +79,8 @@ flowchart TD
   V -- no --> E3[400 invalid_grant + audit deny]
   V -- yes --> B{profile rules<br/>sub, jti present,<br/>exp - iat within max TTL,<br/>client_id = authenticated SPIFFE ID,<br/>cnf.jkt needs a matching DPoP proof}
   B -- no --> E3
-  B -- yes --> N{ID-JAG grants a resource, and<br/>requested resource / scope only narrow it?}
-  N -- no --> E4[400 invalid_target / invalid_scope + audit deny]
+  B -- yes --> N{ID-JAG, or the IdP's resource= list,<br/>grants a resource, and requested<br/>resource / scope only narrow it?}
+  N -- no --> E4[400 invalid_grant / invalid_target /<br/>invalid_scope + audit deny]
   N -- yes --> P{Cedar permits<br/>Action token.id_jag?<br/>default deny, always evaluated}
   P -- no --> E3
   P -- yes --> I[issue at+jwt for the user<br/>act.sub = client_id = client SPIFFE ID<br/>ttl = ID-JAG remaining life]
@@ -169,7 +169,7 @@ omega server \
 | Flag | Meaning |
 | --- | --- |
 | `--issuer-url` | Required. An ID-JAG's `aud` must equal it, and so must the sole `aud` of a JWT-SVID client assertion. |
-| `--id-jag-idp` | Repeatable. Trusts one IdP; its discovery document and JWKS are fetched on first use. One issuer per entry, and with several entries every template must contain `{idp}`. |
+| `--id-jag-idp` | Repeatable. Trusts one IdP; its discovery document and JWKS are fetched on first use. One issuer per entry, and with several entries every template must contain `{idp}`. The optional, repeatable `resource=<uri>` key lists what an ID-JAG from this IdP grants when it has no `resource` claim; see [Limits](#limits). |
 | `--id-jag-max-assertion-ttl` | Rejects ID-JAGs, and JWT-SVID client assertions, whose `exp - iat` is longer. Default 5m. |
 | `--policy-dir` | Must contain a permit for the grant. Every grant is evaluated as `Action::"token.id_jag"` with `context.idp` and `context.requested_audience`, independent of `--enforce-token-exchange-policy`; with no permit every grant is denied, and `token.exchange` permits do not apply. |
 | `--require-auth` + `--client-ca` | Required. Binds the ID-JAG to the agent: by default clients authenticate with their mTLS X.509-SVID (`spiffe_x509`). |
@@ -238,7 +238,7 @@ These follow from the draft or are deliberate. ADR 0011 explains each.
 | The issued token never outlives the ID-JAG (minutes, not the draft example's day) | Delegated authority must not outlive its grant; the client re-presents the ID-JAG or asks its IdP for a new one. |
 | `jti` is required but not tracked for replay | The draft lets a client re-present the same ID-JAG until it expires. Binding to the client's SPIFFE ID is what stops theft. |
 | DPoP-bound tokens need a DPoP-aware resource server | An ID-JAG bound with `cnf.jkt` is redeemed with a DPoP proof for that key, and the issued token is bound to it (`token_type: DPoP`). The resource server must verify the proof; see [ADR 0013](adr/0013-dpop-sender-constrained-tokens.md). |
-| An ID-JAG without `resource` is refused | The token's audience must come from the IdP's decision, not from the client. |
+| An ID-JAG without `resource` is refused unless its IdP has a `resource=` list | The token's audience must come from the IdP or the operator, not from the client. Some IdPs never set the claim (Keycloak's issuer refuses the `resource` parameter), so `resource=` on `--id-jag-idp` names the resources their grants cover ([ADR 0026](adr/0026-id-jag-default-resources.md)). Without it the grant is refused with `invalid_grant`. |
 | JWT-SVID client authentication needs `--client-cert-optional` in production | Under `--require-auth` the listener requires a client cert by default, so only `spiffe_x509` gets through. `--client-cert-optional` admits JWT-SVID clients too ([ADR 0012](adr/0012-optional-client-certificates.md)), at the cost of making ungated routes such as `/metrics` reachable without a cert. |
 | Omega only receives ID-JAGs | Issuing them is the IdP's job; Omega is not an end-user IdP. |
 | The draft is not final | Claim names may still change; this endpoint tracks the draft. |

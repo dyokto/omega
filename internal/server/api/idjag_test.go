@@ -127,7 +127,7 @@ func newJAGEnvWith(t *testing.T, cedarSrc string, tca *testCA) *jagEnv {
 
 // newJAGEnvTLS also lets the listener accept connections without a
 // client cert (--client-cert-optional) when certOptional is set.
-func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtAuth bool) *jagEnv {
+func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtAuth bool, defaultResources ...string) *jagEnv {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := storage.Open(filepath.Join(dir, "omega.db"))
@@ -152,6 +152,7 @@ func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtA
 		SPIFFEIDTemplate: "spiffe://omega.local/humans/{idp}/{sub}",
 		RequiredTyp:      api.IDJAGTyp,
 		ExactAudience:    true,
+		DefaultResources: defaultResources,
 	}})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -480,7 +481,7 @@ func TestIDJAGGrantRequestValidation(t *testing.T) {
 		claims := env.idp.validClaims()
 		delete(claims, "resource")
 		resp, body := postToken(t, env.srv.URL, env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims)))
-		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_target" {
+		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_grant" {
 			t.Fatalf("got %d %v", resp.StatusCode, body)
 		}
 	})
@@ -491,7 +492,7 @@ func TestIDJAGGrantRequestValidation(t *testing.T) {
 		form := env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims))
 		form.Set("resource", "https://payroll.internal")
 		resp, body := postToken(t, env.srv.URL, form)
-		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_target" {
+		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_grant" {
 			t.Fatalf("got %d %v", resp.StatusCode, body)
 		}
 	})
@@ -750,4 +751,61 @@ func TestIDJAGJWTClientAuthOnlyWhenEnabled(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized || body["error"] != "invalid_client" {
 		t.Fatalf("spiffe_jwt while disabled: got %d %v, want 401 invalid_client", resp.StatusCode, body)
 	}
+}
+
+// TestIDJAGGrantDefaultResource covers an IdP that never puts a
+// resource claim in its ID-JAGs (Keycloak): the operator's resource=
+// list on --id-jag-idp stands in for it, and only for it.
+func TestIDJAGGrantDefaultResource(t *testing.T) {
+	const tool, other = "https://mcp.example.com/github", "https://mcp.example.com/slack"
+	env := newJAGEnvTLS(t, permitIDJAG, nil, false, true, tool, other)
+	noResource := env.idp.validClaims()
+	delete(noResource, "resource")
+	jag := env.idp.sign(t, api.IDJAGTyp, noResource)
+
+	t.Run("defaults are granted", func(t *testing.T) {
+		resp, body := postToken(t, env.srv.URL, env.baseForm(t, jag))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("got %d %v", resp.StatusCode, body)
+		}
+		got, _ := body["resource"].([]any)
+		if len(got) != 2 || got[0] != tool || got[1] != other {
+			t.Fatalf("resource = %v, want both defaults", body["resource"])
+		}
+	})
+
+	t.Run("client narrows to one default", func(t *testing.T) {
+		form := env.baseForm(t, jag)
+		form.Set("resource", other)
+		resp, body := postToken(t, env.srv.URL, form)
+		got, _ := body["resource"].([]any)
+		if resp.StatusCode != http.StatusOK || len(got) != 1 || got[0] != other {
+			t.Fatalf("got %d %v", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("client cannot leave the defaults", func(t *testing.T) {
+		form := env.baseForm(t, jag)
+		form.Set("resource", "https://payroll.internal")
+		resp, body := postToken(t, env.srv.URL, form)
+		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_target" {
+			t.Fatalf("got %d %v", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("a resource claim overrides the defaults", func(t *testing.T) {
+		claims := env.idp.validClaims()
+		claims["resource"] = "https://mcp.example.com/jira"
+		resp, body := postToken(t, env.srv.URL, env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims)))
+		got, _ := body["resource"].([]any)
+		if resp.StatusCode != http.StatusOK || len(got) != 1 || got[0] != "https://mcp.example.com/jira" {
+			t.Fatalf("got %d %v", resp.StatusCode, body)
+		}
+		form := env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims))
+		form.Set("resource", tool)
+		resp, body = postToken(t, env.srv.URL, form)
+		if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_target" {
+			t.Fatalf("default resource requested against a claim: got %d %v", resp.StatusCode, body)
+		}
+	})
 }
