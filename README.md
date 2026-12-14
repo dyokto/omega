@@ -159,6 +159,7 @@ Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these e
 
 | Language | Repository | Covers |
 | --- | --- | --- |
+| Java | [dyokto/omega-java](https://github.com/dyokto/omega-java) | AuthZEN evaluation, batch and search; X.509-SVIDs from `omega agent` |
 | Python | [dyokto/omega-python](https://github.com/dyokto/omega-python) | AuthZEN evaluation, batch and search; mTLS with the SVID from `omega agent` |
 
 ## Standards alignment
