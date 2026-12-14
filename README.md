@@ -14,6 +14,9 @@ Omega issues or consumes SPIFFE identities, decides what each one may do with an
   <img alt="An AuthZEN evaluation asks whether spiffe://omega.local/media/web may read doc-1, and the node agent's local PDP allows it under the file policy. A root admin stores a Cedar forbid with omega policy apply; on its next sync the agent denies the same request and names api/block-media-web::policy0 as the reason" src="demo/demo-light.gif" width="800">
 </picture>
 
+> [!IMPORTANT]
+> Omega is pre-alpha: breaking changes bump the minor version and are listed in CHANGELOG.md. We know of no production deployment.
+
 ## Try it
 
 Needs Go 1.26.12 or later and `curl`. Build the binary, start the control plane with the example policy (any workload in the domain `media` may read), create that domain, and ask whether a workload in it may read a document:
