@@ -253,6 +253,42 @@ func TestRegistryKeepsLastBundleAndReportsStale(t *testing.T) {
 	}
 }
 
+// A non-200 answer embeds the peer's body in the error; the event (and so
+// the audit row) carries only a bounded prefix of it.
+func TestRegistryEventErrorsAreBounded(t *testing.T) {
+	const td = "omega.noisy"
+	tdf, _ := peerTDF(t, td, 0)
+	noisy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, strings.Repeat("x", 64<<10), http.StatusInternalServerError)
+	}))
+	t.Cleanup(noisy.Close)
+	good := newRegionEndpoint(t, tdf)
+
+	ownPEM, _, _ := newSelfSignedCA(t, "Omega Alpha CA")
+	r := newRegistry(t, spiffeid.RequireTrustDomainFromString("omega.alpha"), ownPEM, []federation.PeerConfig{
+		{TrustDomain: td, URL: good.srv.URL, FallbackURLs: []string{noisy.URL}},
+	}, time.Minute)
+	var log eventLog
+	r.OnEvent(log.add)
+	r.PollForTest(t.Context(), td)
+	good.up.Store(false)
+	r.SetNowForTest(func() time.Time { return time.Now().Add(time.Hour) })
+	r.PollForTest(t.Context(), td)
+
+	ev := log.last()
+	if ev.Action != federation.EventStale || len(ev.Errors) != 2 {
+		t.Fatalf("event = %+v", ev)
+	}
+	for _, e := range ev.Errors {
+		if len(e) > 512 {
+			t.Errorf("error line is %d bytes, want it capped", len(e))
+		}
+	}
+	if !strings.HasSuffix(ev.Errors[1], "...(truncated)") {
+		t.Errorf("long error line not marked truncated: %q", ev.Errors[1][len(ev.Errors[1])-40:])
+	}
+}
+
 // A peer that has never answered has nothing in service, so it is stale
 // but no stale event goes out (there is no bundle to warn about).
 func TestRegistryNeverReachedPeerIsStaleWithoutEvent(t *testing.T) {

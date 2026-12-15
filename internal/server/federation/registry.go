@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/spiffebundle"
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
@@ -635,7 +636,7 @@ func (r *Registry) refreshOne(ctx context.Context, p PeerConfig) {
 			}
 			metrics.FederationFetches.WithLabelValues(p.TrustDomain, ep, "error").Inc()
 			slog.Warn("federation: peer bundle fetch failed", "peer", p.TrustDomain, "url", ep, "err", err)
-			errs = append(errs, ep+": "+err.Error())
+			errs = append(errs, ep+": "+truncateErr(err.Error()))
 			continue
 		}
 		metrics.FederationFetches.WithLabelValues(p.TrustDomain, ep, "ok").Inc()
@@ -719,6 +720,22 @@ func (r *Registry) markFailed(p PeerConfig, errs []string) {
 			sink(*ev)
 		}
 	}
+}
+
+// maxEventErr caps each error line carried in an Event. A non-200 answer
+// embeds the peer's response body, which the peer controls and which ends
+// up in the append-only audit chain.
+const maxEventErr = 256
+
+func truncateErr(s string) string {
+	if len(s) <= maxEventErr {
+		return s
+	}
+	cut := maxEventErr
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(truncated)"
 }
 
 // state returns the peer's state, creating it. Callers hold r.mu.

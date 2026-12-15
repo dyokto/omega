@@ -374,7 +374,10 @@ func newServerCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("federation: %w", err)
 			}
-			fed.OnEvent(func(ev federation.Event) { recordFederationEvent(ctx, store, ev) })
+			// WithoutCancel: an event raised while the server shuts down
+			// still reaches the chain.
+			auditCtx := context.WithoutCancel(ctx)
+			fed.OnEvent(func(ev federation.Event) { recordFederationEvent(auditCtx, store, ev) })
 
 			metrics.SetBuildInfo(version.Version)
 
