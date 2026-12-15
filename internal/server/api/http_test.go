@@ -811,7 +811,7 @@ func TestHTTPAuditVerifyFromCheckpoint(t *testing.T) {
 		reason string
 	}{
 		{first.Hash, true, 2, ""},
-		{"not-the-hash", false, 1, "prev_hash"},
+		{"not-the-hash", false, 0, "checkpoint"},
 	} {
 		resp, err := http.Get(srv.URL + "/v1/audit/verify?from_seq=1&from_hash=" + tc.hash)
 		if err != nil {

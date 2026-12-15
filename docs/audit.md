@@ -74,6 +74,7 @@ The server keeps running and appending: new rows chain onto the current last row
 | `prev_hash` | The row's `prev_hash` is not the `hash` of the row before | The row before was deleted (it is missing from `rows`), the row before was rewritten together with its `hash` (possible only in an unkeyed chain), or this row was inserted or its `prev_hash` edited |
 | `unknown_key` | The row is keyed under a `key_id` the verifier does not hold | The server was restarted with a keyring that lacks a retired key, or without `--audit-hmac-key-file` at all; or the `key_id` was edited |
 | `downgrade` | An unkeyed row at or after `keyed_from_seq`, or after a keyed row | A row forged without the key, or the server ran for a while without `--audit-hmac-key-file` after the chain was keyed |
+| `checkpoint` | Only with `--from-seq`: that row is gone, or its `hash` is no longer `--from-hash` | A mistyped checkpoint, or the row was deleted or rewritten after the break was recorded |
 | (none), `truncated: true` | Every row verifies, but the checkpoint's head is gone or there are fewer rows | Rows at the end were deleted. On SQLite, the next row then has a gap before its `seq`; on Postgres, a gap can also come from a rolled-back transaction |
 
 `unknown_key` is a configuration problem until shown otherwise: `SIGHUP` refuses a keyring that drops a key, but a restart reads the file fresh. Put the missing key back in the keyring file and verify again. If no one ever had a key with that id, treat the row as forged. A `downgrade` caused by running without the keyring is still a break: those rows carry no MAC, so nothing shows they were not written by someone else.
@@ -98,7 +99,7 @@ A walk from `GENESIS` fails at the same row for good, which hides any later chan
 omega audit verify --from-seq 1042 --from-hash 5d1e...a7
 ```
 
-The walk then starts after row `1042` and requires the next row to chain onto that hash. `count` and the checkpoint's count are counted from there, so a checkpoint taken this way is only comparable with runs that pass the same `--from-seq` and `--from-hash`; keep all four values together. If this walk fails too, there is a second break: record it and repeat from that row.
+The walk then starts after row `1042`. Row `1042` must still be stored with that hash, or the run fails with `reason: checkpoint` (a mistyped checkpoint, or the row was deleted or rewritten since), and the next row must chain onto it. `count` and the checkpoint's count are counted from there, so a checkpoint taken this way is only comparable with runs that pass the same `--from-seq` and `--from-hash`; keep all four values together. If this walk fails too, there is a second break: record it and repeat from that row.
 
 The chain is never repaired in place. Recomputing hashes over edited or missing rows would make the database verify again and destroy the evidence of what happened; in a keyed chain it would also need the key, which is the property the keyring exists to provide. The break stays in the database, the recorded `--from-seq` and `--from-hash` say where verification resumed and why, and the forwarded copies hold the rows as they were.
 

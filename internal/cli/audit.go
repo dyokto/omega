@@ -156,6 +156,8 @@ func runAuditVerify(c *cobra.Command, o *auditVerifyOpts) error {
 			}
 		}
 		return fmt.Errorf("row %d is keyed (key_id %q): pass the server's --audit-hmac-key-file to verify it", res.FirstBadSeq, keyID)
+	case res.Reason == storage.AuditBreakCheckpoint:
+		return &ExitError{Code: auditExitBroken, Err: fmt.Errorf("row %d is not stored with --from-hash: wrong checkpoint, or the row was deleted or rewritten since", res.FirstBadSeq)}
 	case res.FirstBadSeq != 0:
 		return &ExitError{Code: auditExitBroken, Err: fmt.Errorf("audit chain broken at seq %d (%s)", res.FirstBadSeq, res.Reason)}
 	case res.Truncated:

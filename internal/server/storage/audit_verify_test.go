@@ -89,9 +89,30 @@ func TestVerifyAuditFromChecksTheCheckpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := store.VerifyAuditFrom(ctx, &AuditCheckpoint{Seq: 1, Hash: "not-the-hash"}, nil)
-	if err != nil || res.FirstBadSeq != 2 || res.Reason != AuditBreakPrevHash {
-		t.Fatalf("wrong checkpoint hash: %+v err=%v", res, err)
+	var h1, h3 string
+	_ = store.db.QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE seq = 1`).Scan(&h1)
+	_ = store.db.QueryRowContext(ctx, `SELECT hash FROM audit_log WHERE seq = 3`).Scan(&h3)
+	// A checkpoint the database does not hold never reads as verified,
+	// including one at or past the head, where no row would be walked.
+	for _, from := range []AuditCheckpoint{
+		{Seq: 1, Hash: "not-the-hash"},
+		{Seq: 9, Hash: h3},
+		{Seq: 2, Hash: h1},
+	} {
+		res, err := store.VerifyAuditFrom(ctx, &from, nil)
+		if err != nil || res.Valid || res.FirstBadSeq != from.Seq || res.Reason != AuditBreakCheckpoint {
+			t.Errorf("checkpoint %+v: %+v err=%v", from, res, err)
+		}
+	}
+	// The head itself is a valid checkpoint with nothing after it yet.
+	if res, err := store.VerifyAuditFrom(ctx, &AuditCheckpoint{Seq: 3, Hash: h3}, nil); err != nil || !res.Valid || res.Count != 0 {
+		t.Errorf("checkpoint at the head: %+v err=%v", res, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM audit_log WHERE seq = 3`); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := store.VerifyAuditFrom(ctx, &AuditCheckpoint{Seq: 3, Hash: h3}, nil); err != nil || res.Reason != AuditBreakCheckpoint {
+		t.Errorf("deleted checkpoint row: %+v err=%v", res, err)
 	}
 	for _, from := range []*AuditCheckpoint{{Seq: 0, Hash: "h"}, {Seq: 1}} {
 		if _, err := store.VerifyAuditFrom(ctx, from, nil); err == nil {
@@ -105,6 +126,11 @@ func TestOpenReadOnly(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := OpenReadOnly(filepath.Join(dir, "missing.db")); err == nil {
 		t.Fatal("a missing SQLite file must not be created")
+	}
+	for _, spec := range []string{"file:" + filepath.Join(dir, "x.db"), filepath.Join(dir, "x.db?mode=rw"), filepath.Join(dir, "x#.db")} {
+		if _, err := OpenReadOnly(spec); err == nil {
+			t.Errorf("%s: accepted", spec)
+		}
 	}
 	path := filepath.Join(dir, "omega.db")
 	rw, err := Open(path)

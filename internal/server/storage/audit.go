@@ -72,6 +72,9 @@ const (
 	AuditBreakUnknownKey = "unknown_key"
 	// AuditBreakDowngrade: an unkeyed row where the chain is keyed.
 	AuditBreakDowngrade = "downgrade"
+	// AuditBreakCheckpoint: the checkpoint row VerifyAuditFrom was given
+	// is gone, or its stored hash is no longer the checkpoint's hash.
+	AuditBreakCheckpoint = "checkpoint"
 )
 
 // AuditVerification is the result of walking the chain. FirstBadSeq is
@@ -303,9 +306,11 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 }
 
 // VerifyAuditFrom is VerifyAudit starting after from instead of at
-// genesis, when from is non-nil. Rows at or below from.Seq are not
-// checked; the first row after it must chain onto from.Hash. Count and
-// an anchor's Count are then the number of rows after from.Seq.
+// genesis, when from is non-nil. Rows below from.Seq are not checked;
+// row from.Seq must still be stored with from.Hash, else the result
+// breaks there with AuditBreakCheckpoint, and the first row after it
+// must chain onto from.Hash. Count and an anchor's Count are then the
+// number of rows after from.Seq.
 func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anchor *AuditAnchor) (AuditVerification, error) {
 	if from != nil && (from.Seq < 1 || from.Hash == "") {
 		return AuditVerification{}, errors.New("audit: a checkpoint needs a positive seq and a hash")
@@ -324,6 +329,17 @@ func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anch
 
 	start, prev := int64(0), genesisHash
 	if from != nil {
+		// A checkpoint that is not in the database (a mistyped seq, one
+		// past the head, or a row since deleted or rewritten) would
+		// otherwise verify an empty or wrong range as clean.
+		var stored string
+		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT hash FROM audit_log WHERE seq = ?`), from.Seq).Scan(&stored)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AuditVerification{}, fmt.Errorf("audit: read checkpoint: %w", err)
+		}
+		if stored != from.Hash {
+			return AuditVerification{FirstBadSeq: from.Seq, Reason: AuditBreakCheckpoint, HeadHash: from.Hash}, nil
+		}
 		start, prev = from.Seq, from.Hash
 	}
 	rows, err := s.db.QueryContext(ctx,
