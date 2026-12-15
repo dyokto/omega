@@ -8,9 +8,9 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
-## [0.17.1] - 2026-12-14
+## [0.17.1] - 2026-12-16
 
-A security fix: Go 1.26.12 / 1.27.5 and `golang.org/x/net` v0.64.0 for GO-2026-7049, GO-2026-7051 and GO-2026-7052, plus a SCIM filter fix and the admission policy docs.
+A security fix: Go 1.26.12 / 1.27.5 and `golang.org/x/net` v0.64.0 for GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052, plus a SCIM filter fix and the admission policy docs.
 
 ### Added
 
