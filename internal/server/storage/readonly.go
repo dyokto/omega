@@ -3,19 +3,30 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 )
 
 // OpenReadOnly opens an existing database to read it, for tools that
 // inspect a server's store (`omega audit verify --db`). Unlike Open it
 // applies no schema or migration, so it neither changes a database kept
 // as evidence nor creates an empty one when the path is wrong. SQLite
-// connections refuse writes (query_only); a Postgres DSN should name a
-// role that can only read. It takes no part in leader election.
+// connections refuse writes (query_only); Postgres sessions start with
+// default_transaction_read_only, which a role that can only read backs
+// up. It takes no part in leader election.
 func OpenReadOnly(spec string) (*Store, error) {
 	if isPostgresDSN(spec) {
-		db, err := sql.Open("postgres", spec)
+		u, err := url.Parse(spec)
+		if err != nil {
+			return nil, fmt.Errorf("open postgres: %w", err)
+		}
+		q := u.Query()
+		q.Set("default_transaction_read_only", "on")
+		u.RawQuery = q.Encode()
+		db, err := sql.Open("postgres", u.String())
 		if err != nil {
 			return nil, fmt.Errorf("open postgres: %w", err)
 		}
@@ -24,6 +35,11 @@ func OpenReadOnly(spec string) (*Store, error) {
 			return nil, fmt.Errorf("ping postgres: %w", err)
 		}
 		return &Store{db: db, driver: driverPostgres}, nil
+	}
+	// The pragmas go after a '?', so a path that already holds one, a
+	// '#', or a file: URI with its own query would lose query_only.
+	if strings.HasPrefix(spec, "file:") || strings.ContainsAny(spec, "?#") {
+		return nil, errors.New("open sqlite: give a plain file path, without file:, '?' or '#'")
 	}
 	if _, err := os.Stat(spec); err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
