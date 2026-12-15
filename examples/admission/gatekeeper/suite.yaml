@@ -1,0 +1,36 @@
+kind: Suite
+apiVersion: test.gatekeeper.sh/v1alpha1
+metadata:
+  name: omega-workload-api-access
+tests:
+  - name: omega-workload-api
+    template: template.yaml
+    constraint: constraint.yaml
+    cases:
+      - name: csi-volume-in-allowed-namespace
+        object: samples/csi-allowed.yaml
+        assertions:
+          - violations: no
+      - name: csi-volume-in-other-namespace
+        object: samples/csi-other-namespace.yaml
+        assertions:
+          - violations: 1
+            message: csiNamespaces
+      - name: hostpath-on-socket-dir
+        object: samples/hostpath-socket-dir.yaml
+        assertions:
+          - violations: 1
+            message: socket directory
+      - name: hostpath-on-parent-of-socket-dir
+        object: samples/hostpath-parent.yaml
+        assertions:
+          - violations: 1
+            message: socket directory
+      - name: unrelated-hostpath
+        object: samples/hostpath-unrelated.yaml
+        assertions:
+          - violations: no
+      - name: agent-namespace-is-excluded
+        object: samples/agent-namespace.yaml
+        assertions:
+          - violations: no

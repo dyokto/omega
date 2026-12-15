@@ -115,7 +115,9 @@ operator. Production deployments add three things:
 - The Issuer trusts whatever SPIFFE ID is in the CSR's URI SAN. There
   is no policy hook yet to gate which namespace can mint which SPIFFE
   ID - the control plane will sign anything that parses. A planned
-  follow-up introduces a Cedar-evaluated namespace-to-SPIFFE-ID policy.
+  follow-up introduces a Cedar-evaluated namespace-to-SPIFFE-ID policy;
+  until then, bind the SPIFFE ID to the namespace with admission policy
+  ([docs/admission.md](../../../docs/admission.md)).
 - Only `Certificate.spec.uris` is honored as a SPIFFE source.
   `commonName` is **not** parsed for SPIFFE IDs because cert-manager
   doesn't put CN-derived values in the CSR's URI SAN.

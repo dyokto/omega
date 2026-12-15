@@ -167,7 +167,7 @@ open CA. This is the threat the startup warning names.
 With the chart's `csi.enabled`, any pod that can mount a `csi.spiffe.io` volume reaches the agent's Workload API socket, including pods in other namespaces.
 
 - Mitigation today: the agent attests by the caller's UID (`SO_PEERCRED`) against `agent.uidMap`, as in S1; the CSI images are pinned by digest.
-- Residual risk: attestation has no pod, namespace or service-account selector, so a pod running as a mapped UID receives that identity. Keep mapped UIDs unique per workload and restrict `csi.spiffe.io` volumes with admission policy. With `agent.k8sWorkloadAttestor.enabled`, a pod caller is attested by its pod instead and never receives a UID mapping (S5). The driver runs privileged with bidirectional mount propagation on `/var/lib/kubelet/pods`, so a compromise of its image or node is a node-level compromise.
+- Residual risk: attestation has no pod, namespace or service-account selector, so a pod running as a mapped UID receives that identity. Keep mapped UIDs unique per workload and restrict `csi.spiffe.io` volumes with admission policy ([docs/admission.md](admission.md) has a Gatekeeper constraint for it). With `agent.k8sWorkloadAttestor.enabled`, a pod caller is attested by its pod instead and never receives a UID mapping (S5). The driver runs privileged with bidirectional mount propagation on `/var/lib/kubelet/pods`, so a compromise of its image or node is a node-level compromise.
 
 ### S5: Spoofing a pod identity to the agent's Kubernetes attestor
 

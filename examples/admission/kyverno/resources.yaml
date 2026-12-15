@@ -1,0 +1,90 @@
+---
+# Its own namespace: allowed.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ledger
+  namespace: payments
+spec:
+  secretName: ledger-tls
+  uris:
+    - spiffe://omega.local/k8s/payments/ledger
+  issuerRef:
+    name: omega
+    kind: OmegaClusterIssuer
+    group: omega.kanywst.github.io
+---
+# Another namespace's workload: denied.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: steal-media-web
+  namespace: payments
+spec:
+  secretName: steal-tls
+  uris:
+    - spiffe://omega.local/k8s/media/web
+  issuerRef:
+    name: omega
+    kind: OmegaClusterIssuer
+    group: omega.kanywst.github.io
+---
+# A prefix of another namespace's name ("pay" is not "payments"): denied.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: prefix-trick
+  namespace: pay
+spec:
+  secretName: prefix-tls
+  uris:
+    - spiffe://omega.local/k8s/payments/ledger
+  issuerRef:
+    name: omega
+    kind: OmegaIssuer
+    group: omega.kanywst.github.io
+---
+# No SPIFFE ID at all: denied (the signer would refuse it later anyway).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: no-uris
+  namespace: payments
+spec:
+  secretName: no-uris-tls
+  dnsNames:
+    - ledger.payments.svc
+  issuerRef:
+    name: omega
+    kind: OmegaClusterIssuer
+    group: omega.kanywst.github.io
+---
+# A second URI outside the namespace: denied, every entry is checked.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: second-uri
+  namespace: payments
+spec:
+  secretName: second-uri-tls
+  uris:
+    - spiffe://omega.local/k8s/payments/ledger
+    - spiffe://omega.local/k8s/media/web
+  issuerRef:
+    name: omega
+    kind: OmegaClusterIssuer
+    group: omega.kanywst.github.io
+---
+# Not an Omega issuer: the policy does not apply.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: public-site
+  namespace: payments
+spec:
+  secretName: public-site-tls
+  dnsNames:
+    - pay.example.com
+  issuerRef:
+    name: letsencrypt
+    kind: ClusterIssuer

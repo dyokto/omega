@@ -1,0 +1,40 @@
+# A cert-manager Certificate signed by an Omega issuer may only ask for
+# SPIFFE IDs under its own namespace: spiffe://omega.local/k8s/<namespace>/...
+#
+# The OmegaIssuer signer takes the SPIFFE ID from the CSR's first URI SAN
+# and the control plane signs any ID that parses, so without this policy
+# anyone who may create a Certificate in any namespace can obtain any
+# workload's identity. The prefix is the one both Kubernetes attestors
+# render by default (--k8s-svid-template and --k8s-workload-svid-template),
+# so a Certificate cannot name a workload of another namespace.
+#
+# Kyverno 1.20 no longer runs kyverno.io/v1 ClusterPolicy; this is the
+# CEL ValidatingPolicy that replaces it.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: omega-certificate-spiffe-id
+  annotations:
+    policies.kyverno.io/title: Omega SPIFFE IDs follow the Certificate's namespace
+    policies.kyverno.io/category: Omega
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [certificates]
+  matchConditions:
+    - name: omega-issuer
+      expression: object.spec.issuerRef.?group.orValue('') == 'omega.kanywst.github.io'
+  variables:
+    - name: prefix
+      expression: "'spiffe://omega.local/k8s/' + object.metadata.namespace + '/'"
+  validations:
+    - expression: >-
+        object.spec.?uris.orValue([]).size() > 0 &&
+        object.spec.uris.all(u, u.startsWith(variables.prefix) && u.size() > variables.prefix.size())
+      messageExpression: >-
+        'spec.uris of a Certificate issued by Omega must be SPIFFE IDs under ' + variables.prefix

@@ -1,0 +1,18 @@
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: OmegaWorkloadAPIAccess
+metadata:
+  name: omega-workload-api
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: [Pod]
+    # The chart's agent and CSI driver DaemonSets mount the socket
+    # directory as a hostPath; they run in the release namespace.
+    excludedNamespaces: [omega-system]
+  parameters:
+    # agent.hostSocketPath; list both spellings, /var/run is usually a
+    # symlink to /run.
+    socketHostPaths: [/run/omega, /var/run/omega]
+    csiNamespaces: [payments]
