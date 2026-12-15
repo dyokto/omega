@@ -514,6 +514,11 @@ func TestNewRegistryRejectsBadPeerConfig(t *testing.T) {
 		"spiffe with endpointca": {TrustDomain: "omega.beta", URL: "https://omega.beta:8443", Profile: federation.ProfileHTTPSSPIFFE, EndpointSPIFFEID: "spiffe://omega.beta/cp", EndpointBundleFile: "/x.pem", EndpointCAFile: "/c.pem"},
 		"url no host":            {TrustDomain: "omega.beta", URL: "https://"},
 		"url with query":         {TrustDomain: "omega.beta", URL: "https://omega.beta:8443?x=1"},
+		"url with userinfo":      {TrustDomain: "omega.beta", URL: "https://user:pw@omega.beta:8443"},
+		"fallback no host":       {TrustDomain: "omega.beta", URL: "https://omega.beta:8443", FallbackURLs: []string{"https://"}},
+		"fallback listed twice":  {TrustDomain: "omega.beta", URL: "https://omega.beta:8443", FallbackURLs: []string{"https://omega.beta:8443"}},
+		"fallback mixed scheme":  {TrustDomain: "omega.beta", URL: "https://omega.beta:8443", FallbackURLs: []string{"http://omega-west.beta:8080"}},
+		"fallback bad scheme":    {TrustDomain: "omega.beta", URL: "https://omega.beta:8443", FallbackURLs: []string{"ftp://omega-west.beta"}},
 	}
 	for name, peer := range cases {
 		t.Run(name, func(t *testing.T) {

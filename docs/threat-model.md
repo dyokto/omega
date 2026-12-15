@@ -243,6 +243,9 @@ trusted.
   `endpoint_bundle` so the control-plane link does not depend on
   web-PKI at all. Each peer gets its own verifying client, and a peer
   whose endpoint fails verification is not merged into the bundle map.
+  A peer listed with several endpoints (one per region) verifies every
+  one of them the same way; an endpoint that fails verification is
+  skipped like one that is down ([ADR 0025](adr/0025-federation-endpoint-failover.md)).
 - Residual risk: plaintext `http://` peers remain reachable through
   the explicit `--federation-allow-insecure` escape hatch, and those
   fetches are unverified. Under `https_web` the trust decision is only

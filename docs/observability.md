@@ -50,6 +50,7 @@ at the network layer from external clients.
 | `omega_domains_created_total`  | (none)                        | Total domains created via the admin API.                  |
 | `omega_stored_policy_set_load_failures_total` | (none) | Times the stored Cedar policies failed to load; see [policies.md](policies.md#when-the-stored-set-does-not-load). |
 | `omega_ui_proxy_refusals_suppressed_total` | (none) | Refused `Omega-User-Token` requests left off the audit chain: held back by the once-a-minute refusal limit, or their row could not be written; see [policies.md](policies.md#from-the-web-ui). |
+| `omega_federation_bundle_fetches_total` | `trust_domain`, `endpoint`, `result` (`ok` / `error`) | Bundle fetches from each bundle endpoint of a `--federate-with` peer. |
 
 ### Histograms
 
@@ -64,6 +65,9 @@ at the network layer from external clients.
 | ------------------ | --------- | ------------------------------------------------------------------ |
 | `omega_build_info` | `version` | Always `1`. Use the `version` label to track rollout/canary state. |
 | `omega_stored_policies` | (none) | Stored Cedar policies in the set the policy engine last loaded. |
+| `omega_federation_peer_endpoint` | `trust_domain`, `endpoint` | `1` for the endpoint the served bundle of a federated peer came from, `0` for its other endpoints ([ADR 0025](adr/0025-federation-endpoint-failover.md)). |
+| `omega_federation_peer_last_success_timestamp_seconds` | `trust_domain` | Unix time of the last bundle fetched from any endpoint of the peer. |
+| `omega_federation_peer_stale` | `trust_domain` | `1` while no endpoint of the peer has answered within its refresh interval. The last bundle fetched is still served. |
 
 ### Standard collectors
 
@@ -83,6 +87,10 @@ The `kind` label on `omega_audit_appended_total` is bounded by the set
 of audit event kinds emitted by the server (`domain.create`,
 `svid.issue.x509`, `svid.issue.jwt`, `access.evaluate`). Adding a new
 audit kind adds one new series; that is intentional.
+
+The `trust_domain` and `endpoint` labels on the `omega_federation_*`
+metrics come from the `--federate-with` configuration, one series per
+configured peer or endpoint.
 
 ## Wiring into an existing Prometheus
 
@@ -141,6 +149,13 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: "Omega HTTP 5xx rate above 0.1/s"
+
+      - alert: OmegaFederationPeerStale
+        expr: omega_federation_peer_stale == 1
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "No bundle endpoint of federated trust domain {{ $labels.trust_domain }} has answered for a refresh interval"
 ```
 
 ## Tracing

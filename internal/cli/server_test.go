@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,43 @@ func TestParseFederatePeersHTTPSSPIFFE(t *testing.T) {
 		p.EndpointSPIFFEID != "spiffe://omega.beta/control-plane" ||
 		p.EndpointBundleFile != "/etc/omega/beta.pem" {
 		t.Fatalf("unexpected parsed peer: %+v", p)
+	}
+}
+
+// Repeated url= keys name the peer's bundle endpoints in the order they
+// are tried; they share the profile and endpoint parameters.
+func TestParseFederatePeersMultipleEndpoints(t *testing.T) {
+	spec := "name=omega.beta,url=https://east.beta:8443,url=https://west.beta:8443,profile=https_spiffe," +
+		"endpoint_spiffe_id=spiffe://omega.beta/control-plane,endpoint_bundle=/etc/omega/beta.pem,url=https://south.beta:8443"
+	peers, err := parseFederatePeers([]string{spec}, false)
+	if err != nil {
+		t.Fatalf("multi-endpoint peer should parse: %v", err)
+	}
+	p := peers[0]
+	if p.URL != "https://east.beta:8443" || !slices.Equal(p.FallbackURLs, []string{"https://west.beta:8443", "https://south.beta:8443"}) {
+		t.Fatalf("unexpected endpoints: %q then %q", p.URL, p.FallbackURLs)
+	}
+}
+
+func TestParseFederatePeersRejectsBadFallbackURLs(t *testing.T) {
+	cases := []struct {
+		name, spec string
+		insecure   bool
+	}{
+		{"listed twice", "name=omega.beta,url=https://east.beta:8443,url=https://east.beta:8443", false},
+		{"fallback no host", "name=omega.beta,url=https://east.beta:8443,url=https://", false},
+		{"fallback with query", "name=omega.beta,url=https://east.beta:8443,url=https://west.beta:8443?x=1", false},
+		{"fallback with userinfo", "name=omega.beta,url=https://east.beta:8443,url=https://u:p@west.beta:8443", false},
+		{"http fallback without the insecure flag", "name=omega.beta,url=https://east.beta:8443,url=http://west.beta:8080", false},
+		{"mixed schemes", "name=omega.beta,url=https://east.beta:8443,url=http://west.beta:8080", true},
+		{"http fallback with a pin", "name=omega.beta,url=http://east.beta:8080,url=http://west.beta:8080,endpoint_ca=/etc/ca.pem", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseFederatePeers([]string{tc.spec}, tc.insecure); err == nil {
+				t.Fatalf("expected %q to be rejected", tc.spec)
+			}
+		})
 	}
 }
 

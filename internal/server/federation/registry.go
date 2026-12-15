@@ -12,6 +12,11 @@
 // drives the next poll cadence (clamped) so peers can ask for slower
 // polling when their bundle changes rarely or faster polling during
 // a rotation window.
+//
+// A peer trust domain may name more than one bundle endpoint (one per
+// region, say). Each poll tries them in the configured order and keeps
+// the first bundle that verifies; when none answers, the last bundle
+// fetched stays in service and the peer is reported stale.
 package federation
 
 import (
@@ -26,14 +31,18 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/spiffebundle"
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
+
+	"github.com/dyokto/omega/internal/server/metrics"
 )
 
 // Profile names a SPIFFE Federation bundle-endpoint authentication
@@ -61,6 +70,13 @@ type PeerConfig struct {
 	TrustDomain string
 	URL         string
 
+	// FallbackURLs are further bundle endpoints for the same trust
+	// domain, tried in order when URL does not answer with a bundle.
+	// They share the profile and endpoint parameters below: each one
+	// must serve the same trust domain's bundle under the same endpoint
+	// identity.
+	FallbackURLs []string
+
 	// Profile selects the endpoint-identity verification profile.
 	// Empty defaults to ProfileHTTPSWeb. Ignored for http:// peers
 	// (the explicit --federation-allow-insecure escape hatch), whose
@@ -80,6 +96,12 @@ type PeerConfig struct {
 	// bootstraps verification of the peer's X.509-SVID under
 	// ProfileHTTPSSPIFFE. Required for that profile.
 	EndpointBundleFile string
+}
+
+// Endpoints returns the peer's bundle endpoint base URLs in the order
+// they are tried: URL first, then FallbackURLs.
+func (p PeerConfig) Endpoints() []string {
+	return append([]string{p.URL}, p.FallbackURLs...)
 }
 
 // Registry serves the merged trust-bundle map for this control plane.
@@ -114,6 +136,65 @@ type Registry struct {
 	mu               sync.RWMutex
 	peerBundles      map[string][]byte // trust domain -> PEM
 	peerRefreshHints map[string]time.Duration
+	peerStates       map[string]*peerState
+
+	// onEvent, when set, receives endpoint switches and stale/recovered
+	// transitions. It is called from the peer's poll goroutine, outside mu.
+	onEvent func(Event)
+	now     func() time.Time
+}
+
+// peerState is where a peer's served bundle came from and whether it is
+// still current.
+type peerState struct {
+	endpoint    string
+	lastSuccess time.Time
+	stale       bool
+	// staleReported is set once a stale Event went out for a bundle in
+	// service, so the matching recovered Event is sent exactly once.
+	staleReported bool
+}
+
+// EventAction names what changed for a peer trust domain.
+type EventAction string
+
+const (
+	// EventSwitched: the bundle now comes from a different endpoint than
+	// the previous one (a failover, or a return to an earlier endpoint).
+	EventSwitched EventAction = "switched"
+	// EventStale: no endpoint answered within the refresh interval; the
+	// last bundle fetched is still served.
+	EventStale EventAction = "stale"
+	// EventRecovered: an endpoint answered again after EventStale.
+	EventRecovered EventAction = "recovered"
+)
+
+// Event reports a change in where a peer's bundle comes from or whether
+// it is current.
+type Event struct {
+	Action      EventAction
+	TrustDomain string
+	// Endpoint is the endpoint the bundle now comes from; empty for
+	// EventStale.
+	Endpoint string
+	// Previous is the endpoint the bundle came from before.
+	Previous    string
+	LastSuccess time.Time
+	// Errors holds one "endpoint: error" line per endpoint that failed in
+	// this poll.
+	Errors []string
+}
+
+// PeerHealth is the state of one peer trust domain, for diagnostics.
+type PeerHealth struct {
+	TrustDomain string
+	// Endpoint is the endpoint the served bundle came from; empty while
+	// no endpoint has answered.
+	Endpoint    string
+	LastSuccess time.Time
+	// Stale is true while no endpoint has answered within the peer's
+	// refresh interval.
+	Stale bool
 }
 
 const (
@@ -163,7 +244,16 @@ func NewRegistry(ownTD spiffeid.TrustDomain, ownBundle []byte, peers []PeerConfi
 		configuredRefresh: refresh,
 		peerBundles:       map[string][]byte{},
 		peerRefreshHints:  map[string]time.Duration{},
+		peerStates:        map[string]*peerState{},
+		now:               time.Now,
 	}, nil
+}
+
+// OnEvent sets the function that receives peer events. Set it before Run.
+func (r *Registry) OnEvent(f func(Event)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onEvent = f
 }
 
 // buildPeerClient constructs the verifying http.Client for one peer
@@ -173,23 +263,30 @@ func NewRegistry(ownTD spiffeid.TrustDomain, ownBundle []byte, peers []PeerConfi
 // transport verification.
 func buildPeerClient(p PeerConfig) (*http.Client, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	u, err := url.Parse(p.URL)
-	if err != nil {
-		return nil, fmt.Errorf("parse url %q: %w", p.URL, err)
-	}
 	// Validate the peer trust domain for every profile (it is the bundle
 	// map key), so a typo fails fast at startup rather than at first fetch.
 	if _, err := spiffeid.TrustDomainFromString(p.TrustDomain); err != nil {
 		return nil, fmt.Errorf("trust domain %q: %w", p.TrustDomain, err)
 	}
-	// The fetch appends a fixed bundle path to this base URL, so it must
-	// have a host and no query/fragment. These mirror the CLI parser's
-	// checks so a direct NewRegistry caller can't slip past them.
-	if u.Host == "" {
-		return nil, fmt.Errorf("url %q has no host", p.URL)
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("url %q must not carry a query or fragment", p.URL)
+	var u *url.URL
+	seen := map[string]bool{}
+	for _, raw := range p.Endpoints() {
+		eu, err := checkEndpointURL(raw)
+		if err != nil {
+			return nil, err
+		}
+		if seen[raw] {
+			return nil, fmt.Errorf("url %q is listed twice", raw)
+		}
+		seen[raw] = true
+		// One verifying client serves every endpoint of the peer, so they
+		// must all take the same transport.
+		if u != nil && eu.Scheme != u.Scheme {
+			return nil, fmt.Errorf("url %q: every endpoint of a peer must use the same scheme (%s)", raw, u.Scheme)
+		}
+		if u == nil {
+			u = eu
+		}
 	}
 	switch u.Scheme {
 	case "http":
@@ -287,6 +384,28 @@ func buildPeerClient(p PeerConfig) (*http.Client, error) {
 	}
 }
 
+// checkEndpointURL parses one bundle endpoint base URL. The fetch appends
+// a fixed bundle path to it, so it must have a host and no
+// query/fragment, and SPIFFE Federation §5.2.1.1 / §5.2.2.1 forbid
+// userinfo. These mirror the CLI parser's checks so a direct NewRegistry
+// caller can't slip past them.
+func checkEndpointURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse url %q: %w", raw, err)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("url %q has no host", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("url %q must not carry a query or fragment", raw)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("url %q must not carry userinfo", u.Redacted())
+	}
+	return u, nil
+}
+
 // httpsTransport clones http.DefaultTransport (keeping its proxy, dialer
 // timeouts, keep-alives and HTTP/2 support) and swaps in the per-peer TLS
 // config, rather than a bare &http.Transport{} that would drop all those
@@ -377,6 +496,25 @@ func (r *Registry) SetOwnBundleSource(src func() []byte) {
 func (r *Registry) Peers() []PeerConfig {
 	out := make([]PeerConfig, len(r.peers))
 	copy(out, r.peers)
+	for i := range out {
+		out[i].FallbackURLs = slices.Clone(out[i].FallbackURLs)
+	}
+	return out
+}
+
+// Health reports, per configured peer, which endpoint the served bundle
+// came from and whether it is stale.
+func (r *Registry) Health() []PeerHealth {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]PeerHealth, 0, len(r.peers))
+	for _, p := range r.peers {
+		h := PeerHealth{TrustDomain: p.TrustDomain}
+		if st := r.peerStates[p.TrustDomain]; st != nil {
+			h.Endpoint, h.LastSuccess, h.Stale = st.endpoint, st.lastSuccess, st.stale
+		}
+		out = append(out, h)
+	}
 	return out
 }
 
@@ -484,12 +622,32 @@ func (r *Registry) peerHasBundle(trustDomain string) bool {
 	return ok
 }
 
+// refreshOne runs one poll of a peer: its endpoints in order, keeping the
+// first bundle that verifies. Moving on to the next endpoint at once is
+// not the aggressive retry SPIFFE Federation §6.2 warns against: each
+// endpoint is still asked at most once per polling interval.
 func (r *Registry) refreshOne(ctx context.Context, p PeerConfig) {
-	body, hint, err := r.fetchPeer(ctx, p)
-	if err != nil {
-		slog.Warn("federation: peer bundle fetch failed", "peer", p.TrustDomain, "url", p.URL, "err", err)
+	var errs []string
+	for _, ep := range p.Endpoints() {
+		body, hint, err := r.fetchPeer(ctx, p, ep)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			metrics.FederationFetches.WithLabelValues(p.TrustDomain, ep, "error").Inc()
+			slog.Warn("federation: peer bundle fetch failed", "peer", p.TrustDomain, "url", ep, "err", err)
+			errs = append(errs, ep+": "+truncateErr(err.Error()))
+			continue
+		}
+		metrics.FederationFetches.WithLabelValues(p.TrustDomain, ep, "ok").Inc()
+		r.applyBundle(p, ep, body, hint, errs)
 		return
 	}
+	r.markFailed(p, errs)
+}
+
+func (r *Registry) applyBundle(p PeerConfig, ep string, body []byte, hint time.Duration, errs []string) {
+	now := r.now()
 	r.mu.Lock()
 	r.peerBundles[p.TrustDomain] = body
 	if hint > 0 {
@@ -497,16 +655,106 @@ func (r *Registry) refreshOne(ctx context.Context, p PeerConfig) {
 	} else {
 		delete(r.peerRefreshHints, p.TrustDomain)
 	}
+	st := r.state(p.TrustDomain)
+	prev := st.endpoint
+	var ev *Event
+	switch {
+	case st.staleReported:
+		ev = &Event{Action: EventRecovered}
+	case prev != "" && prev != ep:
+		ev = &Event{Action: EventSwitched}
+	}
+	st.endpoint, st.lastSuccess, st.stale, st.staleReported = ep, now, false, false
+	sink := r.onEvent
 	r.mu.Unlock()
+
+	for _, e := range p.Endpoints() {
+		v := 0.0
+		if e == ep {
+			v = 1
+		}
+		metrics.FederationPeerEndpoint.WithLabelValues(p.TrustDomain, e).Set(v)
+	}
+	metrics.FederationPeerLastSuccess.WithLabelValues(p.TrustDomain).Set(float64(now.Unix()))
+	metrics.FederationPeerStale.WithLabelValues(p.TrustDomain).Set(0)
+	if ev != nil {
+		if ev.Action == EventSwitched {
+			slog.Info("federation: peer bundle now served from another endpoint", "peer", p.TrustDomain, "url", ep, "previous", prev)
+		} else {
+			slog.Info("federation: peer bundle endpoint answered again", "peer", p.TrustDomain, "url", ep)
+		}
+		ev.TrustDomain, ev.Endpoint, ev.Previous, ev.LastSuccess, ev.Errors = p.TrustDomain, ep, prev, now, errs
+		if sink != nil {
+			sink(*ev)
+		}
+	}
 }
 
-// fetchPeer asks the peer for its trust bundle, preferring the SPIFFE
-// TDF endpoint. Returns the X.509 anchor bundle as PEM (the storage
-// shape the rest of the registry uses) and the peer's
+// markFailed records a poll in which no endpoint answered. The bundle in
+// service, if any, is kept: SPIFFE Federation §4.1 has peers publish new
+// keys 3-5 refresh hints ahead of use so that missed polls do not break
+// cross-domain authentication (§6.2). It turns stale once it is older
+// than the peer's refresh interval.
+func (r *Registry) markFailed(p PeerConfig, errs []string) {
+	refresh := r.PeerRefresh(p.TrustDomain)
+	now := r.now()
+	r.mu.Lock()
+	st := r.state(p.TrustDomain)
+	_, held := r.peerBundles[p.TrustDomain]
+	st.stale = st.lastSuccess.IsZero() || now.Sub(st.lastSuccess) > refresh
+	var ev *Event
+	if st.stale && held && !st.staleReported {
+		st.staleReported = true
+		ev = &Event{Action: EventStale, TrustDomain: p.TrustDomain, Previous: st.endpoint, LastSuccess: st.lastSuccess, Errors: errs}
+	}
+	stale := st.stale
+	sink := r.onEvent
+	r.mu.Unlock()
+
+	if stale {
+		metrics.FederationPeerStale.WithLabelValues(p.TrustDomain).Set(1)
+	}
+	if ev != nil {
+		slog.Warn("federation: no bundle endpoint answered within the refresh interval; serving the last bundle fetched", "peer", p.TrustDomain, "last_success", ev.LastSuccess, "refresh", refresh)
+		if sink != nil {
+			sink(*ev)
+		}
+	}
+}
+
+// maxEventErr caps each error line carried in an Event. A non-200 answer
+// embeds the peer's response body, which the peer controls and which ends
+// up in the append-only audit chain.
+const maxEventErr = 256
+
+func truncateErr(s string) string {
+	if len(s) <= maxEventErr {
+		return s
+	}
+	cut := maxEventErr
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(truncated)"
+}
+
+// state returns the peer's state, creating it. Callers hold r.mu.
+func (r *Registry) state(trustDomain string) *peerState {
+	st := r.peerStates[trustDomain]
+	if st == nil {
+		st = &peerState{}
+		r.peerStates[trustDomain] = st
+	}
+	return st
+}
+
+// fetchPeer asks one of the peer's endpoints for its trust bundle,
+// preferring the SPIFFE TDF endpoint. Returns the X.509 anchor bundle as
+// PEM (the storage shape the rest of the registry uses) and the peer's
 // `spiffe_refresh_hint` value (zero when the peer is on the legacy
 // PEM endpoint, which carries no hint).
-func (r *Registry) fetchPeer(ctx context.Context, peer PeerConfig) ([]byte, time.Duration, error) {
-	pemBytes, hint, err := r.fetchTDF(ctx, peer)
+func (r *Registry) fetchPeer(ctx context.Context, peer PeerConfig, base string) ([]byte, time.Duration, error) {
+	pemBytes, hint, err := r.fetchTDF(ctx, peer, base)
 	if err == nil {
 		return pemBytes, hint, nil
 	}
@@ -516,7 +764,7 @@ func (r *Registry) fetchPeer(ctx context.Context, peer PeerConfig) ([]byte, time
 	// Peer does not serve /v1/spiffe-bundle; fall back to the legacy
 	// PEM endpoint so a freshly-built omega still federates with peers
 	// older than the spiffe-bundle PR.
-	pemBytes, err = r.fetchPEM(ctx, peer)
+	pemBytes, err = r.fetchPEM(ctx, peer, base)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -525,12 +773,12 @@ func (r *Registry) fetchPeer(ctx context.Context, peer PeerConfig) ([]byte, time
 
 var errTDFUnavailable = fmt.Errorf("federation: peer does not serve /v1/spiffe-bundle")
 
-func (r *Registry) fetchTDF(ctx context.Context, peer PeerConfig) ([]byte, time.Duration, error) {
+func (r *Registry) fetchTDF(ctx context.Context, peer PeerConfig, base string) ([]byte, time.Duration, error) {
 	td, err := spiffeid.TrustDomainFromString(peer.TrustDomain)
 	if err != nil {
 		return nil, 0, fmt.Errorf("trust domain: %w", err)
 	}
-	url := strings.TrimRight(peer.URL, "/") + "/v1/spiffe-bundle"
+	url := strings.TrimRight(base, "/") + "/v1/spiffe-bundle"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err
@@ -578,8 +826,8 @@ func (r *Registry) fetchTDF(ctx context.Context, peer PeerConfig) ([]byte, time.
 	return buf.Bytes(), hint, nil
 }
 
-func (r *Registry) fetchPEM(ctx context.Context, peer PeerConfig) ([]byte, error) {
-	url := strings.TrimRight(peer.URL, "/") + "/v1/bundle"
+func (r *Registry) fetchPEM(ctx context.Context, peer PeerConfig, base string) ([]byte, error) {
+	url := strings.TrimRight(base, "/") + "/v1/bundle"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

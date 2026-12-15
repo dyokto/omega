@@ -10,7 +10,7 @@ demo:
 	@bash $(CURDIR)/run-demo.sh
 
 down:
-	@pkill -f 'omega server --http-addr 127.0.0.1:1808[89]' 2>/dev/null || true
+	@pkill -f 'omega server --http-addr 127.0.0.1:180(88|89|90)' 2>/dev/null || true
 	@pkill -f 'omega agent --socket $(DEMO_DIR)/' 2>/dev/null || true
 	@rm -rf $(DEMO_DIR)
 	@echo "[demo] torn down"

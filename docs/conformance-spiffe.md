@@ -92,7 +92,7 @@ Spec versions audited:
 | --- | --- | --- | --- |
 | 4 | Trust bundle endpoint per trust domain | implemented | `GET /v1/bundle` (own anchors) and `GET /v1/federation/bundles` (own + cached peer anchors) |
 | 5 | Trust bundle endpoint profile: HTTPS, signed | partial | omega serves bundles over HTTP/JSON by default; TLS termination is the deployment's responsibility (documented in `docs/threat-model.md` §S2). Signed bundle profile (HTTPS_SPIFFE_WEB or HTTPS_WEB) is consumer-side, not server-side, so omega satisfies this through whatever ingress/proxy fronts the API |
-| 6 | Federation discovery / bundle refresh | implemented | `omega server --federate-with name=peer.example,url=https://peer.example/v1/bundle` polls peers with an exponential-backoff retry; cached bundles surface in `GET /v1/federation/bundles` |
+| 6 | Federation discovery / bundle refresh | implemented | `omega server --federate-with name=peer.example,url=https://peer.example` polls peers with an exponential-backoff retry until the first bundle arrives; cached bundles surface in `GET /v1/federation/bundles`. A peer served from several regions repeats `url=`; each poll tries them in order, a failed poll keeps the stored bundle in service (§4.1, §6.2), and the peer is reported stale once that bundle is older than its refresh interval ([ADR 0025](adr/0025-federation-endpoint-failover.md)). Endpoint URLs with userinfo are refused (§5.2.1.1, §5.2.2.1) |
 | 7 | Trust domain membership changes propagate | implemented | re-fetch on poll picks up rotations |
 
 ## What is intentionally not implemented

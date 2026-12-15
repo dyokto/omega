@@ -11,6 +11,11 @@ changes (see [SECURITY.md](SECURITY.md)).
 ### Added
 
 - **Admission policy next to Omega** ([docs/admission.md](docs/admission.md), [`examples/admission`](examples/admission/)). Which decisions belong to Kyverno or Gatekeeper and which to Omega's AuthZEN PDP, with a Kyverno `ValidatingPolicy` that binds a cert-manager `Certificate`'s SPIFFE ID to its namespace, a Gatekeeper constraint that limits who mounts the agent's Workload API socket, and a demo that runs both with `kyverno test` and `gator verify`.
+- **Federation failover between a peer's bundle endpoints** ([ADR 0025](docs/adr/0025-federation-endpoint-failover.md)). A `--federate-with` entry can repeat `url=` for a peer trust domain served from several regions. Each poll tries them in order and keeps the first bundle that verifies; when none answers, the last bundle fetched stays in service and the peer is reported stale once it is older than its refresh interval. Endpoint switches, stale peers and their recovery are recorded in the audit chain as `federation.peer`, and the new metrics `omega_federation_bundle_fetches_total`, `omega_federation_peer_endpoint`, `omega_federation_peer_last_success_timestamp_seconds` and `omega_federation_peer_stale` report the same. `examples/federation` now runs one peer in two regions and stops one.
+
+### Changed
+
+- `--federate-with` refuses endpoint URLs that carry userinfo, as SPIFFE Federation §5.2.1.1 and §5.2.2.1 require.
 
 ### Security
 

@@ -374,6 +374,10 @@ func newServerCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("federation: %w", err)
 			}
+			// WithoutCancel: an event raised while the server shuts down
+			// still reaches the chain.
+			auditCtx := context.WithoutCancel(ctx)
+			fed.OnEvent(func(ev federation.Event) { recordFederationEvent(auditCtx, store, ev) })
 
 			metrics.SetBuildInfo(version.Version)
 
@@ -769,11 +773,13 @@ func newServerCommand() *cobra.Command {
 	cmd.Flags().StringVar(&otlpEndpoint, "otlp-endpoint", "", "OTLP/HTTP traces endpoint, host:port (overrides OTEL_EXPORTER_OTLP_ENDPOINT). Empty disables tracing.")
 	cmd.Flags().BoolVar(&otlpInsecure, "otlp-insecure", false, "send OTLP traces over plaintext HTTP (no TLS)")
 	cmd.Flags().StringArrayVar(&federateWith, "federate-with", nil,
-		"federate with a peer trust domain (repeatable). Format: 'name=<peer-trust-domain>,url=<https-base-url>"+
+		"federate with a peer trust domain (repeatable). Format: 'name=<peer-trust-domain>,url=<https-base-url>[,url=<fallback-base-url>...]"+
 			"[,profile=https_web|https_spiffe][,endpoint_spiffe_id=spiffe://...][,endpoint_ca=<pem-file>][,endpoint_bundle=<pem-file>]'. "+
 			"The server fetches the peer's /v1/spiffe-bundle (falling back to /v1/bundle) and serves it from /v1/federation/bundles. "+
 			"The fetch authenticates the peer endpoint: profile=https_web (default) uses web-PKI (system roots or endpoint_ca) with hostname verification; "+
 			"profile=https_spiffe verifies the endpoint X.509-SVID against the pinned endpoint_spiffe_id, seeded from endpoint_bundle. "+
+			"Repeat url= for a peer served from more than one endpoint (one per region): each poll tries them in order and keeps the first bundle that verifies; "+
+			"when none answers, the last bundle fetched is still served. Every url of a peer shares its profile and endpoint parameters. "+
 			"URLs must be https unless --federation-allow-insecure is set.")
 	cmd.Flags().BoolVar(&federationAllowInsecure, "federation-allow-insecure", false,
 		"allow http:// (plaintext, UNAUTHENTICATED) --federate-with peer endpoints. "+
@@ -1228,6 +1234,8 @@ func parseHeaderFlags(specs []string) (map[string]string, error) {
 // "name=omega.beta,url=https://omega.beta:8080,profile=https_spiffe,
 // endpoint_spiffe_id=spiffe://omega.beta/control-plane,
 // endpoint_bundle=/etc/omega/beta-bundle.pem" into PeerConfig entries.
+// url= may repeat: the first is the primary bundle endpoint and the
+// rest are fallbacks, tried in order (one per region, say).
 //
 // The fetch path authenticates the peer bundle endpoint (SPIFFE
 // Federation profiles), so URLs must be https. http:// is rejected
@@ -1244,7 +1252,7 @@ func parseFederatePeers(specs []string, allowInsecure bool) ([]federation.PeerCo
 	seen := make(map[string]bool, len(specs))
 	for _, s := range specs {
 		var p federation.PeerConfig
-		var rawURL string
+		var urls []string
 		for _, kv := range strings.Split(s, ",") {
 			k, v, ok := strings.Cut(kv, "=")
 			if !ok {
@@ -1255,8 +1263,7 @@ func parseFederatePeers(specs []string, allowInsecure bool) ([]federation.PeerCo
 			case "name":
 				p.TrustDomain = v
 			case "url":
-				rawURL = v
-				p.URL = v
+				urls = append(urls, v)
 			case "profile":
 				p.Profile = federation.Profile(v)
 			case "endpoint_spiffe_id":
@@ -1269,9 +1276,10 @@ func parseFederatePeers(specs []string, allowInsecure bool) ([]federation.PeerCo
 				return nil, fmt.Errorf("unknown key %q in %q (expected name= url= profile= endpoint_spiffe_id= endpoint_ca= endpoint_bundle=)", k, s)
 			}
 		}
-		if p.TrustDomain == "" || rawURL == "" {
+		if p.TrustDomain == "" || len(urls) == 0 {
 			return nil, fmt.Errorf("entry %q is missing name or url", s)
 		}
+		p.URL, p.FallbackURLs = urls[0], urls[1:]
 		// SPIFFE trust domains are case-insensitive; lowercase to the
 		// canonical form so the dedup check and the trust-domain-keyed
 		// bundle/client maps can't be bypassed by casing (Omega.Beta vs
@@ -1284,36 +1292,23 @@ func parseFederatePeers(specs []string, allowInsecure bool) ([]federation.PeerCo
 			return nil, fmt.Errorf("entry %q: duplicate federation peer name %q", s, p.TrustDomain)
 		}
 		seen[p.TrustDomain] = true
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			return nil, fmt.Errorf("entry %q: parse url: %w", s, err)
-		}
-		if u.Host == "" {
-			// url.Parse accepts "https://" or a path-only value; without a
-			// host every background fetch would just fail in a loop.
-			return nil, fmt.Errorf("entry %q: url %q has no host", s, rawURL)
-		}
-		if u.RawQuery != "" || u.Fragment != "" {
-			// The fetch appends the bundle path to this base URL; a query or
-			// fragment would corrupt the resulting endpoint URL.
-			return nil, fmt.Errorf("entry %q: url %q must not carry a query or fragment", s, rawURL)
-		}
-		switch u.Scheme {
-		case "https":
-			// authenticated; verification profile applies below.
-		case "http":
-			if !allowInsecure {
-				return nil, fmt.Errorf("entry %q: http:// federation endpoints are rejected (MITM can inject a rogue trust anchor); use https:// or pass --federation-allow-insecure for loopback/demo only", s)
+		scheme := ""
+		for i, rawURL := range urls {
+			if slices.Contains(urls[:i], rawURL) {
+				return nil, fmt.Errorf("entry %q: url %q is listed twice", s, rawURL)
 			}
-			if p.Profile == federation.ProfileHTTPSSPIFFE || p.EndpointSPIFFEID != "" || p.EndpointBundleFile != "" || p.EndpointCAFile != "" {
-				// http is unauthenticated, so a SPIFFE profile or endpoint
-				// pin is silently ignored — reject it rather than imply
-				// security. (Bare https_web/none is a harmless no-op on http.)
-				return nil, fmt.Errorf("entry %q: http:// peer is unauthenticated and cannot use profile=https_spiffe or endpoint_spiffe_id/endpoint_bundle/endpoint_ca", s)
+			u, err := checkFederateURL(s, rawURL, allowInsecure, p)
+			if err != nil {
+				return nil, err
 			}
-			slog.Warn("federation: peer endpoint is plaintext http and will NOT be authenticated", "peer", p.TrustDomain, "url", rawURL)
-		default:
-			return nil, fmt.Errorf("entry %q: unsupported url scheme %q (want https)", s, u.Scheme)
+			if scheme != "" && u.Scheme != scheme {
+				// One verifying client serves every endpoint of the peer.
+				return nil, fmt.Errorf("entry %q: every url of a peer must use the same scheme", s)
+			}
+			scheme = u.Scheme
+			if u.Scheme == "http" {
+				slog.Warn("federation: peer endpoint is plaintext http and will NOT be authenticated", "peer", p.TrustDomain, "url", rawURL)
+			}
 		}
 		if p.Profile == "" {
 			p.Profile = federation.ProfileHTTPSWeb
@@ -1346,6 +1341,45 @@ func parseFederatePeers(specs []string, allowInsecure bool) ([]federation.PeerCo
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// checkFederateURL validates one url= value of a --federate-with entry.
+func checkFederateURL(entry, rawURL string, allowInsecure bool, p federation.PeerConfig) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("entry %q: parse url: %w", entry, err)
+	}
+	if u.Host == "" {
+		// url.Parse accepts "https://" or a path-only value; without a
+		// host every background fetch would just fail in a loop.
+		return nil, fmt.Errorf("entry %q: url %q has no host", entry, rawURL)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		// The fetch appends the bundle path to this base URL; a query or
+		// fragment would corrupt the resulting endpoint URL.
+		return nil, fmt.Errorf("entry %q: url %q must not carry a query or fragment", entry, rawURL)
+	}
+	if u.User != nil {
+		// SPIFFE Federation §5.2.1.1 / §5.2.2.1.
+		return nil, fmt.Errorf("entry %q: url %q must not carry userinfo", entry, u.Redacted())
+	}
+	switch u.Scheme {
+	case "https":
+		// authenticated; verification profile applies below.
+	case "http":
+		if !allowInsecure {
+			return nil, fmt.Errorf("entry %q: http:// federation endpoints are rejected (MITM can inject a rogue trust anchor); use https:// or pass --federation-allow-insecure for loopback/demo only", entry)
+		}
+		if p.Profile == federation.ProfileHTTPSSPIFFE || p.EndpointSPIFFEID != "" || p.EndpointBundleFile != "" || p.EndpointCAFile != "" {
+			// http is unauthenticated, so a SPIFFE profile or endpoint
+			// pin is silently ignored — reject it rather than imply
+			// security. (Bare https_web/none is a harmless no-op on http.)
+			return nil, fmt.Errorf("entry %q: http:// peer is unauthenticated and cannot use profile=https_spiffe or endpoint_spiffe_id/endpoint_bundle/endpoint_ca", entry)
+		}
+	default:
+		return nil, fmt.Errorf("entry %q: unsupported url scheme %q (want https)", entry, u.Scheme)
+	}
+	return u, nil
 }
 
 // parseSCIMIDPFlags parses repeated --scim-idp values.
@@ -1450,6 +1484,29 @@ func recordCAReload(ctx context.Context, store *storage.Store, ca identity.Autho
 	payload, _ := json.Marshal(map[string]any{"active_kid": active, "trusted_cas": strings.Count(string(ca.BundlePEM()), "BEGIN CERTIFICATE"), "spiffe_sequence": seq})
 	if _, err := store.AppendAudit(ctx, storage.AuditEvent{Kind: "ca.reload", Actor: "omega-server", Decision: "ok", Payload: payload}); err != nil {
 		fmt.Fprintf(os.Stderr, "omega server: could not record the CA reload in the audit chain: %v\n", err)
+	}
+}
+
+// recordFederationEvent appends a peer endpoint switch or stale/recovered
+// transition to the audit chain as federation.peer.
+func recordFederationEvent(ctx context.Context, store *storage.Store, ev federation.Event) {
+	decision := "ok"
+	if ev.Action == federation.EventStale {
+		decision = "error"
+	}
+	body := map[string]any{"action": string(ev.Action), "trust_domain": ev.TrustDomain, "last_success": ev.LastSuccess.UTC().Format(time.RFC3339)}
+	if ev.Endpoint != "" {
+		body["endpoint"] = ev.Endpoint
+	}
+	if ev.Previous != "" {
+		body["previous"] = ev.Previous
+	}
+	if len(ev.Errors) > 0 {
+		body["errors"] = ev.Errors
+	}
+	payload, _ := json.Marshal(body)
+	if _, err := store.AppendAudit(ctx, storage.AuditEvent{Kind: "federation.peer", Actor: "omega-server", Decision: decision, Payload: payload}); err != nil {
+		fmt.Fprintf(os.Stderr, "omega server: could not record the federation peer %s event in the audit chain: %v\n", ev.Action, err)
 	}
 }
 
