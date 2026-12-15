@@ -143,6 +143,7 @@ func request(ctx context.Context, client *http.Client, url string, body func(csr
 	// match and the transport keeps serving the one it last loaded. The
 	// old key is kept beside it until then, so a crash in between leaves
 	// a pair Load can restore.
+	// #nosec G304 -- operator-supplied --client-key path.
 	if old, err := os.ReadFile(keyFile); err == nil {
 		if err := writeFile(keyFile+prevSuffix, old); err != nil {
 			return nil, err
