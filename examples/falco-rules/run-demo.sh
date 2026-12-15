@@ -91,7 +91,7 @@ docker run --rm -v "$WORK/omega:/usr/local/bin/omega:ro" "$ALPINE_IMAGE" sh -c '
 	omega server --http-addr 127.0.0.1:8080 --data-dir /var/lib/omega >/dev/null 2>&1 &
 	mkdir -p /run/omega && touch /run/omega/agent.sock
 	sleep 2
-	omega agent --socket /run/omega/agent.sock --server http://127.0.0.1:8080 >/dev/null 2>&1 &
+	omega agent --socket /run/omega/agent.sock --server http://127.0.0.1:8080 --map uid=0,id=spiffe://omega.local/demo/root >/dev/null 2>&1 &
 	sleep 3
 	test -S /run/omega/agent.sock'
 sleep 5
