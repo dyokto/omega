@@ -119,18 +119,18 @@ omega audit replay policies --at 2026-12-01T09:00:00Z \
   --db evidence.db --audit-hmac-key-file /etc/omega/audit-keyring.json
 ```
 
-The output is `{"as_of": {"seq", "ts", "hash"}, "items": [...]}`, where `as_of` is the last row applied. Without `--at` the whole chain is replayed, and the result should equal the live list; when it does not, the database was changed behind the API. With a time, the rows are applied in `seq` order up to the first one written after it, so the result is always a prefix of the chain.
+The output is `{"as_of": {"seq", "ts", "hash"}, "first_bad_seq": 0, "items": [...]}`, where `as_of` is the last row applied and `first_bad_seq` is a break after it (see below), `0` when there is none. Without `--at` the whole chain is replayed, and the result should equal the live list; when it does not, the database was changed behind the API. With a time, the rows are applied in `seq` order up to the first one written after it, so the result is always a prefix of the chain.
 
 What it can rebuild is what the rows carry:
 
 | Resource | Rows | What comes back |
 | --- | --- | --- |
-| Domains | `domain.create`, `domain.delete`, `domain.admin.add`, `domain.admin.remove` | Every field, admins included. A `reverted` row undoes what its change row did, as the server undid it in the database. |
+| Domains | `domain.create`, `domain.delete`, `domain.admin.add`, `domain.admin.remove` | Every field, admins included. A `reverted` row undoes what its change row did, as the server undid it in the database. The server writes one only when it did undo something; a grant of an existing admin whose row failed leaves none. |
 | Stored policies | `policy.create`, `policy.update`, `policy.delete` | Id, version, digest, ETag, and who created and last changed it, and when. Not the text, which the rows do not carry; the digest identifies it. Policies read from `--policy-dir` are not in the chain. |
 
 Groups are not replayed: `group.create` does not record the group's description, and SCIM changes membership without a row per group. Rows of the stored policies written before this release record their time a moment after the policy row's `created_at` or `updated_at`, so those two fields can differ from the live list by that moment.
 
-Before it applies anything, the replay checks that the rows it read chain from `GENESIS`, and has them verified as `omega audit verify` does (by the server, or in the database with `--db`), anchored on the last row it read. It refuses when the chain is broken at or before that row, or when the next row's `prev_hash` does not match it, which is how a rewritten last row shows. A break after that is reported by `omega audit verify` and does not stop a replay of the rows before it, so the state before a tampered row can still be read.
+Before it applies anything, the replay checks that the rows it read chain from `GENESIS`, and has them verified as `omega audit verify` does (by the server, or in the database with `--db`), anchored on the last row it read. It refuses when the chain is broken at or before that row. A break after it is accepted only when every row replayed is keyed: their MACs show they are as the server wrote them, so the state before a tampered row can still be read. In an unkeyed chain, or one with unkeyed legacy rows among those replayed, any break refuses the replay, because the rows before a break can have been rewritten together with their hashes and the break only shows where the rewriting stopped. An accepted break is printed as `first_bad_seq` and on standard error.
 
 The replay only reads. The database is the record of the current state, and nothing in the server reads replayed state; see [ADR 0033](adr/0033-audit-replay.md).
 
@@ -139,4 +139,4 @@ The replay only reads. The database is the record of the current state, and noth
 - Without a keyring, an attacker who can write the database can rewrite the chain from any row to the end so that it verifies; only a checkpoint kept elsewhere, or a forwarded copy, shows it.
 - Rows deleted from the end are caught only against a checkpoint, and only down to that checkpoint.
 - `--from-seq` trusts the hash it is given. Take it from the recorded break, not from the database at the time of a later check.
-- A replay is only as good as the chain: without a keyring, rows rewritten from some point to the end replay as written.
+- A replay is only as good as the chain: without a keyring, rows rewritten from some point to the end verify, and replay as written.
