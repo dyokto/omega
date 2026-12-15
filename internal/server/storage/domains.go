@@ -233,6 +233,8 @@ func (s *Store) ListDomains(ctx context.Context) ([]Domain, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Byte order, the same on SQLite and on any Postgres collation.
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	admins, err := s.adminsByDomain(ctx, "")
 	if err != nil {
 		return nil, err

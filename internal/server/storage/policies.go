@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -70,7 +71,8 @@ func scanPolicy(sc interface{ Scan(...any) error }) (Policy, error) {
 	return p, nil
 }
 
-// ListPolicies returns every stored policy, ordered by id.
+// ListPolicies returns every stored policy, ordered by id byte for
+// byte, which a Postgres collation's ORDER BY need not be.
 func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+policyColumns+` FROM policies ORDER BY id`)
 	if err != nil {
@@ -85,7 +87,11 @@ func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // GetPolicy returns one stored policy.
