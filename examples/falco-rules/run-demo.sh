@@ -44,7 +44,10 @@ docker run -d --name "$NAME" --privileged \
 
 docker pull -q "$ALPINE_IMAGE" >/dev/null
 docker pull -q "$SOCAT_IMAGE" >/dev/null
-docker tag "$ALPINE_IMAGE" "$FAKE_OMEGA_IMAGE"
+# A label gives it its own image ID: a plain `docker tag` shares alpine's,
+# and the container plugin may then report the image as alpine.
+printf 'FROM %s\nLABEL org.opencontainers.image.title=omega-falco-demo\n' "$ALPINE_IMAGE" |
+	docker build -q -t "$FAKE_OMEGA_IMAGE" - >/dev/null
 
 fired() { grep -q "\"rule\":\"$1\"" < <(docker logs "$NAME" 2>&1); }
 
