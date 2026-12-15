@@ -155,7 +155,7 @@ Workload API gRPC (SPIFFE) is served by `omega agent` over a Unix socket and spe
 
 ### Client libraries
 
-Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these endpoints. Clients written for Omega live out of tree:
+Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these endpoints. These clients for Omega's standard endpoints live out of tree:
 
 | Language | Repository | Covers |
 | --- | --- | --- |
