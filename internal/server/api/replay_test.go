@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/lib/pq"
 
@@ -143,6 +144,10 @@ func TestReplayMatchesLiveState(t *testing.T) {
 				{"create media", "POST", dom, storage.Domain{Name: "media", Description: "news and video", Admins: []string{alice}}, nil, "", http.StatusCreated},
 				{"create a child", "POST", dom, storage.Domain{Name: "media.news"}, nil, "", http.StatusCreated},
 				{"create sports", "POST", dom, storage.Domain{Name: "sports"}, nil, "", http.StatusCreated},
+				// A locale collation orders "media.news" before "media-tv";
+				// bytes, the other way round.
+				{"create a name with punctuation", "POST", dom, storage.Domain{Name: "media-tv"}, nil, "", http.StatusCreated},
+				{"create with a time in another zone", "POST", dom, storage.Domain{Name: "travel", CreatedAt: time.Date(2026, 1, 1, 9, 0, 0, 5, time.FixedZone("", 9*3600))}, nil, "", http.StatusCreated},
 				{"grant bob", "POST", dom + "/media/admins", api.DomainAdminRequest{Principal: bob}, nil, "", http.StatusOK},
 				{"grant alice again", "POST", dom + "/media/admins", api.DomainAdminRequest{Principal: alice}, nil, "", http.StatusOK},
 				{"revoke alice", "DELETE", dom + "/media/admins?principal=" + alice, nil, nil, "", http.StatusOK},
@@ -163,7 +168,9 @@ func TestReplayMatchesLiveState(t *testing.T) {
 			}
 			for _, st := range steps {
 				if st.fail != "" {
-					env.api.FailAuditForTest(st.fail)
+					// Only the change row fails, so the handler's
+					// "reverted" row lands in the chain.
+					env.api.FailAuditOkForTest(st.fail)
 				}
 				code, _, body := callH(t, root, st.method, st.url, st.body, st.header)
 				env.api.FailAuditForTest("")
@@ -185,6 +192,17 @@ func TestReplayMatchesLiveState(t *testing.T) {
 				if got, want := asJSON(t, policies), liveItems(t, root, pol); !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s: replayed policies\n%v\nlive\n%v", st.name, got, want)
 				}
+			}
+			reverted := 0
+			for _, ev := range auditRows(t, env.store) {
+				if ev.Decision == "reverted" {
+					reverted++
+				}
+			}
+			// The create, the new grant, the revoke and the delete. The
+			// grant of an existing admin changed nothing and leaves none.
+			if reverted != 4 {
+				t.Fatalf("%d reverted rows in the chain, want 4", reverted)
 			}
 		})
 	}

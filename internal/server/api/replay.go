@@ -75,6 +75,9 @@ func applyDomainRow(state map[string]storage.Domain, ev storage.AuditEvent) (fun
 			return nil, fmt.Errorf("payload names domain %q, row subject is %q", d.Name, name)
 		}
 		d.Admins = sortedAdmins(d.Admins)
+		// Stored as Unix nanoseconds and listed in UTC, whatever offset
+		// the request gave it.
+		d.CreatedAt = time.Unix(0, d.CreatedAt.UnixNano()).UTC()
 		if ev.Kind == "domain.create" {
 			state[name] = d
 			return func() { delete(state, name) }, nil

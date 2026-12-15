@@ -159,16 +159,18 @@ func runAuditReplay(c *cobra.Command, o *auditReplayOpts, what string) error {
 		src = serverAuditSource{o: &auditVerifyOpts{pc: o.pc}}
 	}
 
-	rows, next, err := readAuditPrefix(c.Context(), src, cut)
+	pre, err := readAuditPrefix(c.Context(), src, cut, map[string]string{"domains": "domain.", "policies": "policy."}[what])
 	if err != nil {
 		return err
 	}
-	if n := len(rows); cut.At.IsZero() && cut.Seq != math.MaxInt64 && cut.Seq > 0 && (n == 0 || rows[n-1].Seq != cut.Seq) {
+	if cut.At.IsZero() && cut.Seq != math.MaxInt64 && cut.Seq > 0 && pre.head.Seq != cut.Seq {
 		return fmt.Errorf("--at %d is not a row of the audit chain", cut.Seq)
 	}
-	if err := checkReplayedRows(c.Context(), src, rows, next, o.db != "" && o.keyFile == ""); err != nil {
+	firstBad, err := checkReplayedRows(c.Context(), src, pre, o.db != "" && o.keyFile == "")
+	if err != nil {
 		return err
 	}
+	rows := pre.rows
 
 	var items any
 	if what == "domains" {
@@ -180,11 +182,12 @@ func runAuditReplay(c *cobra.Command, o *auditReplayOpts, what string) error {
 		return err
 	}
 	out := struct {
-		AsOf  replayAsOf `json:"as_of"`
-		Items any        `json:"items"`
-	}{AsOf: replayAsOf{Hash: auditGenesis}, Items: items}
-	if n := len(rows); n > 0 {
-		out.AsOf = replayAsOf{Seq: rows[n-1].Seq, Ts: rows[n-1].Ts, Hash: rows[n-1].Hash}
+		AsOf        replayAsOf `json:"as_of"`
+		FirstBadSeq int64      `json:"first_bad_seq"`
+		Items       any        `json:"items"`
+	}{AsOf: replayAsOf{Seq: pre.head.Seq, Ts: pre.head.Ts, Hash: pre.prev}, FirstBadSeq: firstBad, Items: items}
+	if firstBad != 0 {
+		_, _ = fmt.Fprintf(c.ErrOrStderr(), "omega: the audit chain is broken at seq %d, after the rows replayed; run omega audit verify\n", firstBad)
 	}
 	return printJSONTo(c.OutOrStdout(), out)
 }
@@ -192,56 +195,79 @@ func runAuditReplay(c *cobra.Command, o *auditReplayOpts, what string) error {
 // auditGenesis is the prev_hash of the first row of the chain.
 const auditGenesis = "GENESIS"
 
-// readAuditPrefix reads the chain from its first row up to the cut. next
-// is the seq of the first row past the cut, 0 when the chain ends first.
-func readAuditPrefix(ctx context.Context, src auditSource, cut api.ReplayCut) (rows []storage.AuditEvent, next int64, err error) {
+// auditPrefix is what a replay read of the chain, up to its cut.
+type auditPrefix struct {
+	// rows are the rows read whose kind has the replayed prefix.
+	rows []storage.AuditEvent
+	// head is the last row read, prev its hash (GENESIS before the first
+	// row), and count how many rows were read.
+	head  storage.AuditEvent
+	prev  string
+	count int64
+	// next is the seq of the first row past the cut, 0 when the chain
+	// ends first.
+	next int64
+	// keyed is true when every row read carries a MAC under a key.
+	keyed bool
+}
+
+// readAuditPrefix reads the chain from its first row up to the cut,
+// checking as it goes that each row chains onto the one before. Only
+// the rows whose kind starts with kindPrefix are kept, so the whole
+// chain is never held in memory.
+func readAuditPrefix(ctx context.Context, src auditSource, cut api.ReplayCut, kindPrefix string) (*auditPrefix, error) {
+	p := &auditPrefix{prev: auditGenesis, keyed: true}
 	var since int64
 	for {
 		page, err := src.list(ctx, since)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for _, ev := range page {
 			if !cut.Includes(ev) {
-				return rows, ev.Seq, nil
+				p.next = ev.Seq
+				return p, nil
 			}
-			rows = append(rows, ev)
+			if ev.PrevHash != p.prev {
+				return nil, fmt.Errorf("audit row %d does not chain onto the row before it; run omega audit verify (see docs/audit.md)", ev.Seq)
+			}
+			if ev.KeyID == "" || ev.KeyID == "unkeyed" {
+				p.keyed = false
+			}
+			if strings.HasPrefix(ev.Kind, kindPrefix) {
+				p.rows = append(p.rows, ev)
+			}
+			p.head, p.prev = ev, ev.Hash
+			p.count++
 		}
 		if len(page) < auditPage {
-			return rows, 0, nil
+			return p, nil
 		}
 		since = page[len(page)-1].Seq
 	}
 }
 
-// checkReplayedRows refuses rows that do not chain from genesis, or that
-// the verifier does not vouch for. A break after the rows is accepted,
-// except a prev_hash break at the very next row, which can mean the last
-// row read was rewritten with its hash.
-func checkReplayedRows(ctx context.Context, src auditSource, rows []storage.AuditEvent, next int64, noKeyring bool) error {
-	prev := auditGenesis
-	for _, ev := range rows {
-		if ev.PrevHash != prev {
-			return fmt.Errorf("audit row %d does not chain onto the row before it; run omega audit verify (see docs/audit.md)", ev.Seq)
-		}
-		prev = ev.Hash
-	}
-	var head int64
-	if n := len(rows); n > 0 {
-		head = rows[n-1].Seq
-	}
-	res, err := src.verify(ctx, storage.AuditAnchor{HeadHash: prev, Count: int64(len(rows))})
+// checkReplayedRows has the rows read verified, anchored on the last of
+// them, and returns the seq of a break after them, if any. It refuses a
+// break at or before the last row read. It refuses a break after it too,
+// unless every row read is keyed: in an unkeyed chain the rows before a
+// break can have been rewritten together with their hashes, and the
+// break only shows where the rewriting stopped.
+func checkReplayedRows(ctx context.Context, src auditSource, p *auditPrefix, noKeyring bool) (int64, error) {
+	res, err := src.verify(ctx, storage.AuditAnchor{HeadHash: p.prev, Count: p.count})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	bad := res.FirstBadSeq
 	switch {
-	case bad != 0 && res.Reason == storage.AuditBreakUnknownKey && noKeyring && bad <= head:
-		return fmt.Errorf("audit row %d is keyed: pass the server's --audit-hmac-key-file to verify it", bad)
-	case bad != 0 && (bad <= head || (bad == next && res.Reason == storage.AuditBreakPrevHash)):
-		return fmt.Errorf("audit chain is broken at seq %d (%s), within the rows replayed; replay refuses a chain that does not verify (see docs/audit.md)", bad, res.Reason)
+	case bad != 0 && res.Reason == storage.AuditBreakUnknownKey && noKeyring:
+		return bad, fmt.Errorf("audit row %d is keyed: pass the server's --audit-hmac-key-file to verify it", bad)
+	case bad != 0 && bad <= p.head.Seq:
+		return bad, fmt.Errorf("audit chain is broken at seq %d (%s), within the rows replayed; replay refuses a chain that does not verify (see docs/audit.md)", bad, res.Reason)
+	case bad != 0 && !p.keyed:
+		return bad, fmt.Errorf("audit chain is broken at seq %d (%s), after the rows replayed, and they are not all keyed, so they can have been rewritten up to the break; replay refuses (see docs/audit.md)", bad, res.Reason)
 	case bad == 0 && res.Truncated:
-		return errors.New("the rows read are no longer in the audit chain; it changed while being read, or was truncated")
+		return 0, errors.New("the rows read are no longer in the audit chain; it changed while being read, or was truncated")
 	}
-	return nil
+	return bad, nil
 }

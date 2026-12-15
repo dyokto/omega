@@ -101,8 +101,19 @@ func (f *replayFixture) exec(t *testing.T, q string, args ...any) {
 }
 
 type replayOut struct {
-	AsOf  replayAsOf        `json:"as_of"`
-	Items []json.RawMessage `json:"items"`
+	AsOf        replayAsOf        `json:"as_of"`
+	FirstBadSeq int64             `json:"first_bad_seq"`
+	Items       []json.RawMessage `json:"items"`
+}
+
+// unkeyedHash is the hash an unkeyed row with ev's fields and prev
+// stores, as someone rewriting the database would compute it.
+func unkeyedHash(ev storage.AuditEvent, prev string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d|%d|%s|%s|%s|%s|", ev.Seq, ev.Ts.UnixNano(), ev.Kind, ev.Actor, ev.Subject, ev.Decision)
+	h.Write(ev.Payload)
+	h.Write([]byte("|" + prev))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (o replayOut) names(t *testing.T) []string {
@@ -135,7 +146,9 @@ func TestAuditReplay(t *testing.T) {
 				out, err := runCmd(t, newAuditCommand(), append([]string{"replay"}, args...)...)
 				var res replayOut
 				if err == nil {
-					if jerr := json.Unmarshal([]byte(out), &res); jerr != nil {
+					// A warning about a later break goes to stderr, which runCmd
+					// captures in the same buffer, ahead of the JSON.
+					if jerr := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &res); jerr != nil {
 						t.Fatalf("output is not JSON: %v\n%s", jerr, out)
 					}
 				}
@@ -215,12 +228,53 @@ func TestAuditReplay(t *testing.T) {
 				}
 			})
 
-			t.Run("accepts a break after the rows it replays", func(t *testing.T) {
+			t.Run("accepts a break after keyed rows", func(t *testing.T) {
+				f, seqs := newReplayFixture(t, true)
+				f.exec(t, `UPDATE audit_log SET subject = 'x' WHERE seq = ?`, seqs[3])
+				args := []string{"domains", "--at=" + strconv.FormatInt(seqs[1], 10)}
+				if mode == "db" {
+					args = append(args, "--audit-hmac-key-file="+f.keyFile)
+				}
+				res, err := run(t, f, args...)
+				if err != nil || len(res.Items) != 1 || res.FirstBadSeq != seqs[3] {
+					t.Fatalf("res=%+v err=%v", res, err)
+				}
+			})
+
+			t.Run("refuses a break after unkeyed rows", func(t *testing.T) {
 				f, seqs := newReplayFixture(t, false)
 				f.exec(t, `UPDATE audit_log SET subject = 'x' WHERE seq = ?`, seqs[3])
-				res, err := run(t, f, "domains", "--at="+strconv.FormatInt(seqs[1], 10))
-				if err != nil || len(res.Items) != 1 {
-					t.Fatalf("res=%+v err=%v", res, err)
+				_, err := run(t, f, "domains", "--at="+strconv.FormatInt(seqs[1], 10))
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("broken at seq %d", seqs[3])) {
+					t.Fatalf("err=%v", err)
+				}
+			})
+
+			// Unkeyed rows rewritten with their hashes up to a row the
+			// rewrite stops at: the break shows only where it stopped.
+			t.Run("refuses rows rewritten up to a later break", func(t *testing.T) {
+				for _, patchNext := range []bool{false, true} {
+					f, seqs := newReplayFixture(t, false)
+					evs, err := f.store.ListAudit(context.Background(), 0, 10)
+					if err != nil {
+						t.Fatal(err)
+					}
+					e1, e2 := evs[0], evs[1]
+					e1.Payload = json.RawMessage(`{"name":"media","admins":["spiffe://omega.local/mallory"]}`)
+					h1 := unkeyedHash(e1, e1.PrevHash)
+					f.exec(t, `UPDATE audit_log SET payload = ?, hash = ? WHERE seq = ?`, string(e1.Payload), h1, e1.Seq)
+					if patchNext {
+						// Row 2 points at the new hash but keeps its own,
+						// so it breaks with reason "hash".
+						f.exec(t, `UPDATE audit_log SET prev_hash = ? WHERE seq = ?`, h1, e2.Seq)
+					} else {
+						// Rows 1 and 2 both rewritten; row 3 breaks.
+						f.exec(t, `UPDATE audit_log SET prev_hash = ?, hash = ? WHERE seq = ?`, h1, unkeyedHash(e2, h1), e2.Seq)
+					}
+					_, err = run(t, f, "domains", "--at="+strconv.FormatInt(seqs[0], 10))
+					if err == nil || !strings.Contains(err.Error(), "broken at seq") {
+						t.Fatalf("patchNext=%v: err=%v", patchNext, err)
+					}
 				}
 			})
 
@@ -234,11 +288,7 @@ func TestAuditReplay(t *testing.T) {
 				}
 				ev := evs[0]
 				ev.Payload = json.RawMessage(`{"name":"media","admins":["spiffe://omega.local/mallory"]}`)
-				h := sha256.New()
-				fmt.Fprintf(h, "%d|%d|%s|%s|%s|%s|", ev.Seq, ev.Ts.UnixNano(), ev.Kind, ev.Actor, ev.Subject, ev.Decision)
-				h.Write(ev.Payload)
-				h.Write([]byte("|" + ev.PrevHash))
-				f.exec(t, `UPDATE audit_log SET payload = ?, hash = ? WHERE seq = ?`, string(ev.Payload), hex.EncodeToString(h.Sum(nil)), ev.Seq)
+				f.exec(t, `UPDATE audit_log SET payload = ?, hash = ? WHERE seq = ?`, string(ev.Payload), unkeyedHash(ev, ev.PrevHash), ev.Seq)
 				_, err = run(t, f, "domains", "--at="+strconv.FormatInt(seqs[0], 10))
 				if err == nil || !strings.Contains(err.Error(), "prev_hash") {
 					t.Fatalf("err=%v", err)
@@ -334,5 +384,48 @@ func TestAuditReplayPolicies(t *testing.T) {
 		CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt, UpdatedBy: p.UpdatedBy, UpdatedAt: p.UpdatedAt}}
 	if !reflect.DeepEqual(res.Items, want) {
 		t.Fatalf("replayed %+v\nwant %+v", res.Items, want)
+	}
+}
+
+type fakeAuditSource struct{ rows []storage.AuditEvent }
+
+func (f fakeAuditSource) list(_ context.Context, since int64) ([]storage.AuditEvent, error) {
+	var out []storage.AuditEvent
+	for _, ev := range f.rows {
+		if ev.Seq > since && len(out) < auditPage {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
+func (fakeAuditSource) verify(context.Context, storage.AuditAnchor) (*auditVerifyResult, error) {
+	return &auditVerifyResult{Valid: true}, nil
+}
+
+// The read keeps only the replayed kind's rows, across pages, while it
+// checks the linkage of all of them.
+func TestReadAuditPrefixKeepsOnlyReplayedRows(t *testing.T) {
+	var rows []storage.AuditEvent
+	prev := auditGenesis
+	for i := int64(1); i <= 2*auditPage+5; i++ {
+		kind := "access.evaluate"
+		if i%500 == 0 {
+			kind = "domain.create"
+		}
+		ev := storage.AuditEvent{Seq: i, Kind: kind, PrevHash: prev, Hash: "h" + strconv.FormatInt(i, 10), KeyID: "unkeyed"}
+		rows = append(rows, ev)
+		prev = ev.Hash
+	}
+	p, err := readAuditPrefix(context.Background(), fakeAuditSource{rows}, api.ReplayCut{Seq: 2*auditPage + 3}, "domain.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.rows) != 4 || p.count != 2*auditPage+3 || p.head.Seq != 2*auditPage+3 || p.next != 2*auditPage+4 || p.keyed {
+		t.Fatalf("kept %d rows, count %d, head %d, next %d, keyed %v", len(p.rows), p.count, p.head.Seq, p.next, p.keyed)
+	}
+	rows[1500].PrevHash = "x"
+	if _, err := readAuditPrefix(context.Background(), fakeAuditSource{rows}, api.ReplayCut{Seq: 1 << 40}, "domain."); err == nil || !strings.Contains(err.Error(), "1501") {
+		t.Fatalf("broken link: %v", err)
 	}
 }
