@@ -133,3 +133,14 @@ func RefusalRetryForTest() (bool, int) {
 	l.unrecorded("a", n+1, true)
 	return l.allow("a", t0.Add(time.Second))
 }
+
+// FailAuditOkForTest fails only the "ok" row of kind, so the handler's
+// "reverted" row is still written.
+func (s *Server) FailAuditOkForTest(kind string) {
+	s.auditFault = func(ev storage.AuditEvent) error {
+		if ev.Kind == kind && ev.Decision == "ok" {
+			return errors.New("injected audit failure")
+		}
+		return nil
+	}
+}
