@@ -16,6 +16,8 @@ make demo
 
 The agent is [`../id-jag/client`](../id-jag/client/) with `--password` and `--connector-id`, so it runs the same steps and the same two negative cases as the stand-in demo.
 
+Like the stand-in demo, this runs Omega with `--id-jag-insecure-client-binding` and gets the agent's JWT-SVID from the open `POST /v1/svid/jwt`, so it checks what Dex issues, not the production client binding. Don't copy the Omega flags from here; production needs `--require-auth` and `--client-ca`, as [Against a real IdP](../id-jag/README.md#against-a-real-idp) says.
+
 ## Dex configuration
 
 [`dex.yaml`](dex.yaml) has what Dex needs to issue an ID-JAG Omega accepts:

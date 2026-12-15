@@ -10,7 +10,8 @@
 #     subject for alice@example.com rendered through the IdP template;
 #   * Dex's own ID token presented as the grant, and the ID-JAG presented
 #     by a different agent, are both rejected with invalid_grant;
-#   * the audit log has one token.id_jag allow row and two deny rows.
+#   * the audit log has one token.id_jag allow row and two deny rows, and the
+#     chain still verifies.
 set -euo pipefail
 
 # Dex issues ID-JAGs from dexidp/dex#4611 on; no release has it yet.
@@ -112,11 +113,17 @@ done
 
 echo "[demo] verifying the audit log"
 audit=$(curl -fsS "http://127.0.0.1:$SERVER_PORT/v1/audit?since=0")
-allow=$(printf '%s' "$audit" | grep -o '"kind":"token.id_jag"[^}]*"decision":"allow"' | wc -l | tr -d ' ')
-deny=$(printf '%s' "$audit" | grep -o '"kind":"token.id_jag"[^}]*"decision":"deny"' | wc -l | tr -d ' ')
+count() { printf '%s' "$audit" | jq --arg d "$1" '[.. | objects | select(.kind? == "token.id_jag" and .decision? == $d)] | length'; }
+allow=$(count allow)
+deny=$(count deny)
 if [[ "$allow" -ne 1 || "$deny" -ne 2 ]]; then
 	echo "FAIL: want 1 allow + 2 deny token.id_jag rows, got $allow allow + $deny deny" >&2
 	echo "$audit" >&2
+	exit 1
+fi
+verify=$(curl -fsS "http://127.0.0.1:$SERVER_PORT/v1/audit/verify")
+if [[ "$(jq -r .valid <<<"$verify")" != "true" ]]; then
+	echo "FAIL: audit chain verification failed: $verify" >&2
 	exit 1
 fi
 
