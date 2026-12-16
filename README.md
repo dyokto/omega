@@ -153,6 +153,15 @@ The full HTTP surface (request/response shapes, status codes, leader-only endpoi
 
 Workload API gRPC (SPIFFE) is served by `omega agent` over a Unix socket and speaks the standard `SpiffeWorkloadAPI` service: `FetchX509SVID`, `FetchX509Bundles`, `FetchJWTSVID` and `FetchJWTBundles`.
 
+### Client libraries
+
+Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these endpoints. These clients for Omega's standard endpoints live out of tree:
+
+| Language | Repository | Covers |
+| --- | --- | --- |
+| Java | [dyokto/omega-java](https://github.com/dyokto/omega-java) | AuthZEN evaluation, batch and search; X.509-SVIDs from `omega agent` |
+| Python | [dyokto/omega-python](https://github.com/dyokto/omega-python) | AuthZEN evaluation, batch and search; mTLS with the SVID from `omega agent` |
+
 ## Standards alignment
 
 Section-by-section audits live at [docs/conformance-spiffe.md](docs/conformance-spiffe.md) (SPIFFE Workload API + X.509-SVID + JWT-SVID + Bundle Format + Federation) and [docs/conformance-authzen.md](docs/conformance-authzen.md) (AuthZEN 1.0 Final Specification).
