@@ -28,7 +28,7 @@ make demo
 It creates a kind cluster, loads a locally built image, and installs the chart three ways:
 
 1. A serving certificate from a Secret, `requireAuth` and `clientCertOptional`. `/healthz` answers without a client certificate, `POST /v1/domains` is refused with 401 without one and accepted with the admin's, and a certificate from another CA fails the handshake.
-2. The same with `clientCertOptional=false`. A caller without a certificate fails the handshake; the admin gets 200.
+2. The same with `clientCertOptional=false`. A caller without a certificate fails the handshake; the admin reaches `/healthz` and can create a domain.
 3. The serving certificate from a cert-manager `Certificate` (`server.tls.certManager`) signed by a CA `Issuer`, and checks the server presents it.
 
 It needs Docker, kind, kubectl, helm, curl and openssl; `make down` removes the cluster (the script also removes it on exit unless `KEEP=1`).

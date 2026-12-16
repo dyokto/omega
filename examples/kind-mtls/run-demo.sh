@@ -137,7 +137,8 @@ want "GET /healthz without a certificate" "$(code "$SU/healthz")" tls
 # a refused handshake does, so start it again.
 port_forward
 want "GET /healthz as the admin" "$(code "${admin[@]}" "$SU/healthz")" 200
-want "GET /v1/domains/payments as the admin" "$(code "${admin[@]}" "$SU/v1/domains/payments")" 200
+# Persistence is off, so the upgrade's new pod starts with an empty store.
+want "POST /v1/domains as the admin" "$(code "${admin[@]}" -X POST -H 'Content-Type: application/json' -d "$domain_body" "$SU/v1/domains")" 201
 
 echo "[demo] installing cert-manager $CERT_MANAGER_VERSION"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" >/dev/null
