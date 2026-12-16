@@ -133,7 +133,8 @@ The integration seams:
 
 Reference integrations for these and other out-of-tree projects
 (Gateway API, Crossplane, External Secrets Operator) live in
-[dyokto/omega-integrations](https://github.com/dyokto/omega-integrations).
+[dyokto/omega-integrations](https://github.com/dyokto/omega-integrations), archived on
+2026-12-17 and not maintained.
 
 ## Omega is not a SIEM
 
@@ -234,6 +235,7 @@ service, where its docs live, what it depends on. Omega ships an admin
 UI for its own state, not a catalog.
 
 [dyokto/backstage-plugin-omega](https://github.com/dyokto/backstage-plugin-omega)
+(archived on 2026-12-17, not maintained)
 shows, on a Backstage catalog entity annotated with its SPIFFE ID or
 Omega domain, where Omega places the workload and which Cedar policies
 name it. Its backend plugin reads the policy bundle as a
