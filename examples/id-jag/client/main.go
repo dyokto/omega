@@ -31,14 +31,29 @@ func main() {
 		otherAgent   = flag.String("other-agent", "spiffe://omega.local/agents/other", "an agent the ID-JAG was not issued to")
 		clientID     = flag.String("client-id", "claude-code", "the agent's client_id at the IdP")
 		clientSecret = flag.String("client-secret", "demo-secret", "the agent's client secret at the IdP")
+		password     = flag.String("password", "", "sign in with this password through the IdP's password grant instead of the stand-in /login")
+		connectorID  = flag.String("connector-id", "", "connector_id to send with the token exchange (Dex)")
 	)
 	flag.Parse()
 
-	step("1. user signs in at the IdP (SSO stand-in)")
-	idToken := mustField(postForm(*idpURL+"/login", url.Values{"user": {*user}}, http.StatusOK), "id_token")
+	var idToken string
+	if *password == "" {
+		step("1. user signs in at the IdP (SSO stand-in)")
+		idToken = mustField(postForm(*idpURL+"/login", url.Values{"user": {*user}}, http.StatusOK), "id_token")
+	} else {
+		step("1. user signs in at the IdP (password grant)")
+		idToken = mustField(postForm(*idpURL+"/token", url.Values{
+			"grant_type":    {"password"},
+			"username":      {*user},
+			"password":      {*password},
+			"scope":         {"openid email"},
+			"client_id":     {*clientID},
+			"client_secret": {*clientSecret},
+		}, http.StatusOK), "id_token")
+	}
 
 	step("2. agent exchanges the ID token for an ID-JAG addressed to omega")
-	jagResp := postForm(*idpURL+"/token", url.Values{
+	exchange := url.Values{
 		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
 		"requested_token_type": {"urn:ietf:params:oauth:token-type:id-jag"},
 		"subject_token":        {idToken},
@@ -48,7 +63,11 @@ func main() {
 		"scope":                {"issues:read"},
 		"client_id":            {*clientID},
 		"client_secret":        {*clientSecret},
-	}, http.StatusOK)
+	}
+	if *connectorID != "" {
+		exchange.Set("connector_id", *connectorID)
+	}
+	jagResp := postForm(*idpURL+"/token", exchange, http.StatusOK)
 	jag := mustField(jagResp, "access_token")
 	fmt.Printf("   issued_token_type=%v\n", jagResp["issued_token_type"])
 
