@@ -49,19 +49,22 @@ docker pull -q "$SOCAT_IMAGE" >/dev/null
 printf 'FROM %s\nLABEL org.opencontainers.image.title=omega-falco-demo\n' "$ALPINE_IMAGE" |
 	docker build -q -t "$FAKE_OMEGA_IMAGE" - >/dev/null
 
-fired() { grep -q "\"rule\":\"$1\"" < <(docker logs "$NAME" 2>&1); }
+# fired RULE [EVT]: RULE has fired, on an event whose type starts with EVT
+# if given (output_fields, which holds evt.type, comes before rule).
+fired() { grep -q "\"evt.type\":\"${2:-}.*\"rule\":\"$1\"" < <(docker logs "$NAME" 2>&1); }
 
 # expect RULE ACTION...: repeat ACTION until RULE fires. Repeating covers
 # Falco still starting and the container plugin still looking up a new
 # container's image.
+# With EVT=... set, expect also requires the alert to be for that event type.
 expect() {
 	local rule="$1"
 	shift
 	for _ in $(seq 1 30); do
 		"$@" >/dev/null 2>&1 || true
 		sleep 2
-		if fired "$rule"; then
-			echo "  fired: $rule"
+		if fired "$rule" "${EVT:-}"; then
+			echo "  fired: $rule${EVT:+ ($EVT)}"
 			return 0
 		fi
 	done
@@ -73,6 +76,8 @@ expect() {
 echo "[demo] triggering each rule"
 expect "Omega state written by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega && echo x > /var/lib/omega/omega.db'
+EVT="unlink" expect "Omega state written by another process" \
+	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega && touch /var/lib/omega/omega.db && rm /var/lib/omega/omega.db'
 expect "Omega private key opened by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && echo k > /var/lib/omega/ca/ca.key && cat /var/lib/omega/ca/ca.key'
 expect "Omega Workload API socket replaced" \

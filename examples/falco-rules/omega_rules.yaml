@@ -20,12 +20,14 @@
 - list: omega_binaries
   items: [/usr/local/bin/omega]
 
+# Releases up to v0.15.2 were published under ghcr.io/kanywst/omega.
 - list: omega_images
   items: [ghcr.io/dyokto/omega, ghcr.io/kanywst/omega]
 
-# agent.hostSocketPath and the directory of the agent's --socket.
+# agent.hostSocketPath, the directory of the agent's --socket, and the
+# binary's default --socket itself.
 - list: omega_socket_dirs
-  items: [/run/omega, /var/run/omega]
+  items: [/run/omega, /var/run/omega, /tmp/omega-agent.sock]
 
 # File names a workload dials for the Workload API: the chart's socket
 # and the binary's default --socket (/tmp/omega-agent.sock).
@@ -42,6 +44,11 @@
 # chain) and the local PDP's decision spool.
 - list: omega_state_dirs
   items: [/var/lib/omega, /var/lib/omega-agent]
+
+# The same files by path, for unlink and rename, which name a path rather
+# than an open file.
+- list: omega_state_files
+  items: [/var/lib/omega/omega.db, /var/lib/omega/omega.db-wal, /var/lib/omega/omega.db-shm, /var/lib/omega/omega.db-journal, /var/lib/omega-agent/decisions.spool]
 
 # Programs that may read Omega's keys or write its state besides omega
 # itself, e.g. a backup agent. Empty by default.
@@ -87,7 +94,7 @@
     evt.type = connect
     and fd.typechar = u
     and omega_workload_api_socket
-    and proc.name in (omega_socket_tools)
+    and (proc.name in (omega_socket_tools) or proc.name startswith python)
   output: A shell tool connected to the Omega Workload API socket | connection=%fd.name evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
   priority: WARNING
   tags: [omega, container, network, mitre_credential_access, T1528]
@@ -108,16 +115,21 @@
 
 - rule: Omega state written by another process
   desc: >
-    A process other than omega opened Omega's SQLite database or the local PDP's decision spool for writing.
+    A process other than omega opened Omega's SQLite database or the local PDP's decision spool for writing,
+    or removed or renamed over one of them.
     The database holds the policies, the domain tree and the audit chain. The chain shows an edit only when it
     is verified; this rule reports the write when it happens. Threat model T1, T2, T4.
   condition: >
-    omega_open
-    and evt.is_open_write = true
-    and fd.name pmatch (omega_state_dirs)
-    and (fd.filename startswith omega.db or fd.filename = decisions.spool)
+    ((omega_open
+      and evt.is_open_write = true
+      and fd.name pmatch (omega_state_dirs)
+      and (fd.filename startswith omega.db or fd.filename = decisions.spool))
+     or (evt.type in (unlink, unlinkat, rename, renameat, renameat2)
+         and (fs.path.name pmatch (omega_state_files)
+              or fs.path.source pmatch (omega_state_files)
+              or fs.path.target pmatch (omega_state_files))))
     and not omega_process
-  output: A process other than omega wrote Omega's state | file=%fd.name flags=%evt.arg.flags evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  output: A process other than omega wrote Omega's state | file=%fd.name path=%fs.path.name source=%fs.path.source target=%fs.path.target flags=%evt.arg.flags evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
   priority: ERROR
   tags: [omega, host, container, filesystem, mitre_defense_evasion, T1070]
 
