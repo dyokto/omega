@@ -38,6 +38,8 @@ export const USER_TOKEN_HEADER = "omega-user-token";
 
 /** How long before its expiry a user token is renewed. */
 const RENEW_BEFORE_MS = 60_000;
+/** How long renewal waits after omega was unavailable. */
+const RENEW_RETRY_MS = 30_000;
 const LOGIN_TTL_MS = 10 * 60_000;
 const MAX_SESSIONS = 10_000;
 
@@ -53,6 +55,8 @@ export type Session = {
   login: LoginClaims;
   expiresAt: number;
   renewing?: Promise<Session | undefined>;
+  /** No renewal before this time (ms), after omega was unavailable. */
+  renewAfter?: number;
 };
 
 const PendingLogin = z.object({
@@ -148,6 +152,15 @@ const Exchange = z.object({
   expires_in: z.number().positive(),
 });
 
+/** ExchangeError carries the status omega answered the exchange with. */
+class ExchangeError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** exchangeIDToken swaps an ID token for the user's JWT-SVID at omega. */
 async function exchangeIDToken(cfg: AuthConfig, idToken: string) {
   const { status, json } = await omegaJSON("/v1/oidc/exchange", {
@@ -158,8 +171,9 @@ async function exchangeIDToken(cfg: AuthConfig, idToken: string) {
   });
   if (status !== 200) {
     const err = (json as { error?: unknown }).error;
-    throw new Error(
+    throw new ExchangeError(
       `omega refused the ID token (${status}${typeof err === "string" && err ? `: ${err}` : ""})`,
+      status,
     );
   }
   const ex = Exchange.parse(json);
@@ -228,7 +242,7 @@ export async function currentSession(
 }
 
 async function renew(cfg: AuthConfig, s: Session): Promise<Session | undefined> {
-  if (s.refreshToken) {
+  if (s.refreshToken && Date.now() >= (s.renewAfter ?? 0)) {
     let fresh: { idToken: string; claims: IDClaims } | undefined;
     try {
       const tokens = await refresh(cfg, s.refreshToken);
@@ -257,9 +271,16 @@ async function renew(cfg: AuthConfig, s: Session): Promise<Session | undefined> 
         }
         Object.assign(s, ex, { name: displayName(fresh.claims) });
         return s;
-      } catch {
-        // omega refused or was briefly unavailable (a follower answers
-        // 503): keep the refresh token and try again on the next request.
+      } catch (err) {
+        if (err instanceof ExchangeError && err.status >= 400 && err.status < 500) {
+          // omega refused the person: do not ask the IdP again.
+          s.refreshToken = undefined;
+        } else {
+          // omega was unavailable (a follower answers 503): keep the
+          // refresh token and try again after a pause, not on every
+          // request, so an outage does not spend refresh tokens.
+          s.renewAfter = Date.now() + RENEW_RETRY_MS;
+        }
       }
     }
   }

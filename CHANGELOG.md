@@ -33,7 +33,7 @@ changes (see [SECURITY.md](SECURITY.md)).
 - **A domain admin grant or revoke that changed nothing and could not be recorded no longer writes a `reverted` row.** The request still fails with `500`. A `reverted` row after a re-grant of an existing admin read as revoking the admin.
 - **`GET /v1/domains` and `GET /v1/policies` list in byte order of name and id on Postgres too.** They followed the database's collation, which can sort `media.news` before `media-tv`.
 - **The UI checks a refreshed ID token against the login's** (OIDC Core 12.2): the same `sub` and `aud`, the same `azp` and `nonce` where both carry them, and an `auth_time` no earlier than the login's. A mismatch ends the session at once; it used to be caught only when the SPIFFE ID omega rendered changed.
-- **`--oidc-idp` and `--id-jag-idp` fetch the IdP's discovery document again** after a day and when a token names an unknown `kid` (at most every 30 seconds), so an IdP that moves its `jwks_uri` is followed without a restart. A failed fetch keeps the last good document and is not retried for 30 seconds (a failed JWKS fetch likewise), an `https` issuer may not name an `http` `jwks_uri`, and discovery and JWKS bodies are capped at 1 MiB.
+- **`--oidc-idp` and `--id-jag-idp` fetch the IdP's discovery document again** after a day and when a token names an unknown `kid` (at most every 30 seconds), so an IdP that moves its `jwks_uri` is followed without a restart. A failed fetch keeps the last good document for up to 7 days, with a warning logged, after which validation fails closed until the IdP answers; it is not retried for 30 seconds (a failed JWKS fetch likewise), an `https` issuer may not name an `http` `jwks_uri`, and discovery and JWKS bodies are capped at 1 MiB.
 
 ### Fixed
 
