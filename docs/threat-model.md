@@ -157,7 +157,9 @@ open CA. This is the threat the startup warning names.
   `--join-token-id-prefix` that is not a root admin or `--ui-proxy`
   ([ADR 0027](adr/0027-join-token-attestor.md)). Refusals on these
   enrolment paths are recorded at most once a minute per kind, so an
-  unauthenticated caller cannot grow the audit chain at will.
+  unauthenticated caller cannot grow the audit chain at will. A stored
+  join token is protected against a database writer only with
+  `--audit-hmac-key-file`; without it a written row is redeemable (T2).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega
