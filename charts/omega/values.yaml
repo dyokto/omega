@@ -47,6 +47,48 @@ server:
     proxies: []
     audience: ""
     maxTokenTTL: ""
+  # HTTPS on the server's listener (--tls-cert, --tls-key). The serving
+  # certificate comes from an existing kubernetes.io/tls Secret
+  # (secretName) or from a cert-manager Certificate the chart creates
+  # (certManager.enabled, needs cert-manager installed). The probes switch
+  # to HTTPS. Set agent.serverURL to https; the agent needs the CA that
+  # signed this certificate, which the chart mounts only through
+  # agent.localPDP.tlsSecret.
+  tls:
+    enabled: false
+    secretName: ""
+    certManager:
+      enabled: false
+      # Issuer or ClusterIssuer that signs the serving certificate.
+      issuerRef:
+        name: ""
+        kind: Issuer
+        group: cert-manager.io
+      # Empty: the server Service's in-cluster names.
+      dnsNames: []
+      # The server reads its certificate only at start. After cert-manager
+      # renews it, restart the server (kubectl rollout restart, or a tool
+      # such as Reloader watching the Secret) before the old one expires,
+      # that is within renewBefore of the renewal.
+      duration: ""
+      renewBefore: ""
+    # CA bundle client certificates must chain to (--client-ca): the
+    # Secret and the key that holds it. Turns on mutual TLS: every
+    # connection must present a certificate unless clientCertOptional is
+    # set, and the probes fall back to a TCP check.
+    clientCA:
+      secretName: ""
+      key: ca.crt
+  # Bind writes, issuance and the PDP to the caller's verified X.509-SVID
+  # (--require-auth). Needs server.tls.clientCA. Without it any client
+  # that reaches the listener can mint an SVID for any identity.
+  requireAuth: false
+  # With requireAuth, verify a client certificate when one is presented
+  # instead of requiring one on every connection (--client-cert-optional,
+  # ADR 0012). Gated routes still need a certificate; health, the trust
+  # bundles, discovery and enrollment become reachable without one, and
+  # the probes can use HTTPS.
+  clientCertOptional: false
   extraArgs: []
   # Extra labels on the server pods, e.g. azure.workload.identity/use:
   # "true" for Azure workload identity.

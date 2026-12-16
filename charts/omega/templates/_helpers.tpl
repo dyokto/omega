@@ -61,3 +61,50 @@ attestor is on, so its cluster-wide pod read does not reach the server.
 {{ include "omega.serviceAccountName" . }}
 {{- end -}}
 {{- end -}}
+
+{{/* Secret that holds the server's serving certificate (tls.crt, tls.key). */}}
+{{- define "omega.serverTLSSecretName" -}}
+{{- if .Values.server.tls.certManager.enabled -}}
+{{ include "omega.serverName" . }}-tls
+{{- else -}}
+{{ .Values.server.tls.secretName }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuse TLS and client-authentication settings the server or the agent
+would reject at startup, or that cannot work together.
+*/}}
+{{- define "omega.validateTLS" -}}
+{{- if .Values.server.enabled -}}
+{{- $s := .Values.server -}}
+{{- if $s.tls.enabled -}}
+{{- if eq (empty $s.tls.secretName) (not $s.tls.certManager.enabled) -}}
+{{- fail "server.tls.enabled needs exactly one of server.tls.secretName and server.tls.certManager.enabled" -}}
+{{- end -}}
+{{- if and $s.tls.certManager.enabled (not $s.tls.certManager.issuerRef.name) -}}
+{{- fail "server.tls.certManager.issuerRef.name is required with server.tls.certManager.enabled" -}}
+{{- end -}}
+{{- if and .Values.agent.enabled (not (hasPrefix "https://" .Values.agent.serverURL)) -}}
+{{- fail "server.tls.enabled serves HTTPS only: set agent.serverURL to an https:// URL, or agent.enabled=false" -}}
+{{- end -}}
+{{- if and .Values.agent.enabled (not .Values.agent.localPDP.enabled) -}}
+{{- fail "with server.tls.enabled the agent needs the CA of the server's certificate, which the chart mounts only through agent.localPDP.tlsSecret: enable agent.localPDP, or set agent.enabled=false" -}}
+{{- end -}}
+{{- else if $s.tls.certManager.enabled -}}
+{{- fail "server.tls.certManager.enabled needs server.tls.enabled" -}}
+{{- end -}}
+{{- if and $s.tls.clientCA.secretName (not $s.tls.enabled) -}}
+{{- fail "server.tls.clientCA needs server.tls.enabled: client certificates are verified in the TLS handshake" -}}
+{{- end -}}
+{{- if and $s.requireAuth (not $s.tls.clientCA.secretName) -}}
+{{- fail "server.requireAuth needs server.tls.clientCA.secretName: callers are authenticated by their client certificate" -}}
+{{- end -}}
+{{- if and $s.clientCertOptional (not $s.requireAuth) -}}
+{{- fail "server.clientCertOptional needs server.requireAuth: without it the handshake is the only gate on write, issuance and PDP routes" -}}
+{{- end -}}
+{{- if and $s.requireAuth .Values.agent.enabled .Values.agent.k8sWorkloadAttestor.enabled -}}
+{{- fail "agent.k8sWorkloadAttestor needs a server without --require-auth: under it, POST /v1/svid issues only the caller's own identity (ADR 0020)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
