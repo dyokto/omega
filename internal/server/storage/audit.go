@@ -284,13 +284,14 @@ func (s *Store) ListAudit(ctx context.Context, since int64, limit int) ([]AuditE
 // unkeyed SHA-256 path for "unkeyed" rows). The first row whose prev_hash
 // linkage or MAC fails sets FirstBadSeq.
 //
-// When a keyring is loaded, VerifyAudit additionally rejects downgrade
-// forgeries — an attacker writing an unkeyed (plain SHA-256) row chained
-// onto the keyed head. Two complementary checks catch this:
+// VerifyAudit also rejects downgrade forgeries, with or without a
+// keyring loaded — an attacker writing an unkeyed (plain SHA-256) row
+// chained onto the keyed head. Two complementary checks catch this:
 //   - the persisted keying epoch: any unkeyed row at or after the seq
 //     where keying began is forged;
-//   - contiguous-prefix: once a keyed row has been seen in the walk, any
-//     later unkeyed row is a downgrade.
+//   - contiguous-prefix: once a keyed row has been seen in the walk (or
+//     the checkpoint row VerifyAuditFrom starts at is keyed), any later
+//     unkeyed row is a downgrade.
 //
 // Legacy rows written before keying was enabled (seq below the epoch)
 // stay verifiable on the SHA-256 path, so the legitimate
@@ -319,21 +320,22 @@ func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anch
 		keyedFrom int64
 		hasEpoch  bool
 	)
-	if s.auditKeyring != nil {
-		var err error
-		keyedFrom, hasEpoch, err = s.auditKeyedFromSeq(ctx)
-		if err != nil {
-			return AuditVerification{}, err
-		}
+	// Read the keying epoch even without a keyring: an unkeyed row at or
+	// after it is a downgrade whoever verifies, and a walk that starts
+	// from a checkpoint may never meet a keyed row to fail on.
+	keyedFrom, hasEpoch, err := s.auditKeyedFromSeq(ctx)
+	if err != nil {
+		return AuditVerification{}, err
 	}
 
 	start, prev := int64(0), genesisHash
+	sawKeyed := false
 	if from != nil {
 		// A checkpoint that is not in the database (a mistyped seq, one
 		// past the head, or a row since deleted or rewritten) would
 		// otherwise verify an empty or wrong range as clean.
-		var stored string
-		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT hash FROM audit_log WHERE seq = ?`), from.Seq).Scan(&stored)
+		var stored, storedKeyID string
+		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT hash, key_id FROM audit_log WHERE seq = ?`), from.Seq).Scan(&stored, &storedKeyID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return AuditVerification{}, fmt.Errorf("audit: read checkpoint: %w", err)
 		}
@@ -341,6 +343,9 @@ func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anch
 			return AuditVerification{FirstBadSeq: from.Seq, Reason: AuditBreakCheckpoint, HeadHash: from.Hash}, nil
 		}
 		start, prev = from.Seq, from.Hash
+		// The rows before the checkpoint are not walked, so carry over
+		// whether the chain was already keyed at it.
+		sawKeyed = storedKeyID != "" && storedKeyID != keyIDUnkeyed
 	}
 	rows, err := s.db.QueryContext(ctx,
 		s.rebind(`SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id
@@ -362,7 +367,6 @@ func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anch
 
 	res := AuditVerification{HeadHash: prev}
 	sawAnchorHead := anchor != nil && anchor.HeadHash == prev
-	sawKeyed := false
 	for rows.Next() {
 		var (
 			ev      AuditEvent
@@ -379,11 +383,11 @@ func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anch
 
 		if res.FirstBadSeq == 0 {
 			switch {
-			case s.auditKeyring != nil && isUnkeyed && hasEpoch && ev.Seq >= keyedFrom:
+			case isUnkeyed && hasEpoch && ev.Seq >= keyedFrom:
 				// Downgrade: an unkeyed row at/after keying began. A
 				// forged row chained onto the keyed head lands here.
 				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade
-			case s.auditKeyring != nil && isUnkeyed && sawKeyed:
+			case isUnkeyed && sawKeyed:
 				// Downgrade (defense in depth): unkeyed row after a keyed
 				// row breaks the contiguous keyed suffix.
 				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade

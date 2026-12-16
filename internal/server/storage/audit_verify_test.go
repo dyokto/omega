@@ -153,3 +153,39 @@ func TestOpenReadOnly(t *testing.T) {
 	}
 	_ = rw.Close()
 }
+
+// A walk that starts after the last keyed row, by a verifier without the
+// keyring, still rejects an unkeyed row forged onto the keyed chain.
+func TestVerifyAuditFromCatchesDowngradeWithoutKeyring(t *testing.T) {
+	ctx := context.Background()
+	store := openAuditTestStore(t)
+	store.UseAuditKeyring(mustKeyring(t, "k1", map[string][]byte{"k1": key(1)}))
+	var head AuditEvent
+	for i := 0; i < 3; i++ {
+		ev, err := store.AppendAudit(ctx, AuditEvent{Kind: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		head = ev
+	}
+	for _, dropEpoch := range []bool{false, true} {
+		// The forger writes without the key, and the walk runs without a
+		// keyring; then again with the epoch row deleted, where the keyed
+		// checkpoint row is what still marks the chain as keyed.
+		store.UseAuditKeyring(nil)
+		store.keyedEpochRecorded = false
+		ev, err := store.AppendAudit(ctx, AuditEvent{Kind: "forged"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dropEpoch {
+			if _, err := store.db.ExecContext(ctx, `DELETE FROM audit_meta`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := store.VerifyAuditFrom(ctx, &AuditCheckpoint{Seq: head.Seq, Hash: head.Hash}, nil)
+		if err != nil || res.Valid || res.FirstBadSeq != head.Seq+1 || res.Reason != AuditBreakDowngrade {
+			t.Fatalf("dropEpoch=%v forged seq %d: %+v err=%v", dropEpoch, ev.Seq, res, err)
+		}
+	}
+}
