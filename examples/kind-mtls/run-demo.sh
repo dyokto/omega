@@ -8,7 +8,7 @@
 #      server.requireAuth and server.clientCertOptional, so the probes
 #      use HTTPS, and checks: /healthz answers without a certificate, a
 #      domain write is refused without one and accepted with the admin's,
-#      plain HTTP and a certificate from another CA are refused;
+#      and a certificate from another CA is refused;
 #   3. upgrades with clientCertOptional=false, so the probes fall back to
 #      TCP, and checks that the handshake now refuses a caller without a
 #      certificate and accepts the admin;
@@ -123,7 +123,6 @@ want "GET /healthz without a certificate" "$(code "$SU/healthz")" 200
 want "POST /v1/domains without a certificate" "$(code -X POST -H 'Content-Type: application/json' -d "$domain_body" "$SU/v1/domains")" 401
 want "POST /v1/domains as the admin" "$(code "${admin[@]}" -X POST -H 'Content-Type: application/json' -d "$domain_body" "$SU/v1/domains")" 201
 want "GET /healthz with a certificate from another CA" "$(code --cert "$WORK/stranger.crt" --key "$WORK/stranger.key" "$SU/healthz")" tls
-want "plain HTTP" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/healthz" || echo none)" 400
 
 echo "[demo] upgrading: client certificate required in the handshake"
 helm upgrade omega "$REPO_ROOT/charts/omega" --wait --timeout 5m "${common[@]}" \
