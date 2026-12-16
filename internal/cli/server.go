@@ -947,8 +947,6 @@ func newServerCommand() *cobra.Command {
 	return cmd
 }
 
-// parseUIProxies checks the --ui-proxy flags against the rest of the
-// configuration and returns the canonical SPIFFE IDs.
 // parseJoinTokenPrefixes checks --join-token-id-prefix: each must be a
 // path in the trust domain ending in '/', so a prefix matches whole path
 // segments (spiffe://td/nodes/ does not match spiffe://td/nodesX).
@@ -970,6 +968,8 @@ func parseJoinTokenPrefixes(specs []string, trustDomain string) ([]string, error
 	return out, nil
 }
 
+// parseUIProxies checks the --ui-proxy flags against the rest of the
+// configuration and returns the canonical SPIFFE IDs.
 func parseUIProxies(specs, rootAdmins []string, requireAuth, haveOIDC bool, source identity.SourceKind) ([]string, error) {
 	if !requireAuth {
 		return nil, errors.New("--ui-proxy requires --require-auth: a proxy is recognised by its mTLS X.509-SVID")
