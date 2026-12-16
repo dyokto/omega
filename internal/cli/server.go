@@ -862,7 +862,7 @@ func newServerCommand() *cobra.Command {
 		"register an upstream OIDC IdP (repeatable). Format: 'name=corp,issuer=https://keycloak/realms/x,audience=omega-clients,template=spiffe://<td>/humans/{idp}/{preferred_username}'. The audience= key is required and takes one or more values separated by ';'; it is the set of `aud` values an incoming ID token must match, so tokens minted for other relying parties at the same issuer are rejected. Workloads call POST /v1/oidc/exchange with {idp, id_token, audience} to swap an external ID token for an omega JWT-SVID under the rendered SPIFFE ID.")
 
 	cmd.Flags().StringArrayVar(&idJAGIDPs, "id-jag-idp", nil,
-		"trust an IdP to issue ID-JAGs (Identity Assertion JWT Authorization Grants) for omega (repeatable). Format: 'name=corp,issuer=https://idp.example.com,template=spiffe://<td>/humans/{idp}/{sub}'. Enables POST /oauth2/token: a client authenticated by its SPIFFE ID (mTLS X.509-SVID, or a JWT-SVID client_assertion of type jwt-spiffe) presents the ID-JAG as a jwt-bearer assertion and receives an RFC 9068 access token (typ at+jwt) with the user in sub and the client in act and client_id. Requires --issuer-url; the ID-JAG's aud must equal it and its client_id must equal the client's SPIFFE ID. Requires --require-auth (the client binding is its mTLS X.509-SVID) unless --id-jag-insecure-client-binding is set. Every grant is evaluated by Cedar as Action::\"token.id_jag\" (default deny), so --policy-dir needs a permit.")
+		"trust an IdP to issue ID-JAGs (Identity Assertion JWT Authorization Grants) for omega (repeatable). Format: 'name=corp,issuer=https://idp.example.com,template=spiffe://<td>/humans/{idp}/{sub}[,resource=<uri>]...'. The optional resource= key (repeatable) lists the resources an ID-JAG from this IdP grants when it carries no resource claim, as Keycloak's never does; without it such an ID-JAG is refused. Enables POST /oauth2/token: a client authenticated by its SPIFFE ID (mTLS X.509-SVID, or a JWT-SVID client_assertion of type jwt-spiffe) presents the ID-JAG as a jwt-bearer assertion and receives an RFC 9068 access token (typ at+jwt) with the user in sub and the client in act and client_id. Requires --issuer-url; the ID-JAG's aud must equal it and its client_id must equal the client's SPIFFE ID. Requires --require-auth (the client binding is its mTLS X.509-SVID) unless --id-jag-insecure-client-binding is set. Every grant is evaluated by Cedar as Action::\"token.id_jag\" (default deny), so --policy-dir needs a permit.")
 	cmd.Flags().DurationVar(&idJAGMaxAssertionTTL, "id-jag-max-assertion-ttl", api.DefaultIDJAGMaxAssertionTTL,
 		"reject ID-JAGs, and JWT-SVID client assertions, whose exp - iat exceeds this. Issued tokens never outlive the ID-JAG.")
 	cmd.Flags().BoolVar(&idJAGInsecureClientBinding, "id-jag-insecure-client-binding", false,
@@ -1162,7 +1162,7 @@ func parseOIDCIDPFlags(specs []string) ([]oidcpkg.IDPConfig, error) {
 }
 
 // parseIDJAGIDPFlags parses repeated --id-jag-idp values (keys name,
-// issuer, template). The audience is always omega's issuer, and one
+// issuer, template, and resource, which may repeat). The audience is always omega's issuer, and one
 // issuer may appear only once.
 func parseIDJAGIDPFlags(specs []string, omegaIssuer string) ([]oidcpkg.IDPConfig, error) {
 	out := make([]oidcpkg.IDPConfig, 0, len(specs))
@@ -1185,8 +1185,16 @@ func parseIDJAGIDPFlags(specs []string, omegaIssuer string) ([]oidcpkg.IDPConfig
 				cfg.Issuer = strings.TrimSpace(v)
 			case "template":
 				cfg.SPIFFEIDTemplate = strings.TrimSpace(v)
+			case "resource":
+				res := strings.TrimSpace(v)
+				if u, err := url.Parse(res); err != nil || !u.IsAbs() || strings.Contains(res, "#") {
+					return nil, fmt.Errorf("resource %q in %q must be an absolute URI without a fragment (RFC 8707)", res, s)
+				}
+				if !slices.Contains(cfg.DefaultResources, res) {
+					cfg.DefaultResources = append(cfg.DefaultResources, res)
+				}
 			default:
-				return nil, fmt.Errorf("unknown key %q in %q (expected name= issuer= template=)", k, s)
+				return nil, fmt.Errorf("unknown key %q in %q (expected name= issuer= template= resource=)", k, s)
 			}
 		}
 		if seen[cfg.Issuer] {

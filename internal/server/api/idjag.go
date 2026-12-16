@@ -192,7 +192,12 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		audit["dpop_jkt"] = proofJKT
 	}
 
-	resources, oerr := grantedResources(claims.Raw, form["resource"])
+	cfg, err := s.idJAG.Lookup(claims.IDPName)
+	if err != nil {
+		fail(newOAuthErr(http.StatusInternalServerError, "server_error", "idp lookup failed"), err.Error())
+		return
+	}
+	resources, fromDefault, oerr := grantedResources(claims.Raw, cfg.DefaultResources, form["resource"])
 	if oerr != nil {
 		fail(oerr, "")
 		return
@@ -203,13 +208,10 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	audit["resource"] = resources
-	audit["scope"] = scope
-
-	cfg, err := s.idJAG.Lookup(claims.IDPName)
-	if err != nil {
-		fail(newOAuthErr(http.StatusInternalServerError, "server_error", "idp lookup failed"), err.Error())
-		return
+	if fromDefault {
+		audit["resource_from"] = "idp_default"
 	}
+	audit["scope"] = scope
 	userID, err := renderUserID(cfg.SPIFFEIDTemplate, claims, s.ca.TrustDomain())
 	if err != nil {
 		fail(newOAuthErr(http.StatusBadRequest, "invalid_grant", "%s", err), "")
@@ -477,22 +479,36 @@ func (s *Server) checkIDJAGClaims(c *oidc.Claims, client spiffeid.ID) *oauthErro
 }
 
 // grantedResources narrows the assertion's resources to the requested
-// RFC 8707 subset. An assertion that names no resource grants none: the
-// issued JWT-SVID's audience must come from the IdP's decision.
-func grantedResources(raw map[string]any, requested []string) ([]string, *oauthError) {
-	granted := audienceValues(raw["resource"])
-	if len(granted) == 0 {
-		return nil, newOAuthErr(http.StatusBadRequest, "invalid_target", "the assertion grants no resource")
+// RFC 8707 subset. An assertion without a `resource` claim grants the
+// IdP's configured defaults, which the draft allows (-06 §5.2): some
+// IdPs, Keycloak among them, never put the claim in. With no defaults
+// either it grants none and is refused with invalid_grant, as the
+// draft requires. Either way the issued token's audience comes from
+// the IdP or the operator, never from the client alone.
+func grantedResources(raw map[string]any, defaults, requested []string) (granted []string, fromDefault bool, oerr *oauthError) {
+	claim, present := raw["resource"]
+	switch {
+	case present:
+		// A claim the IdP sent decides alone, so one that names no usable
+		// resource is refused rather than widened to the defaults.
+		var ok bool
+		if granted, ok = resourceClaim(claim); !ok {
+			return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_grant", "the assertion's resource claim is not a resource or a list of them")
+		}
+	case len(defaults) == 0:
+		return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_grant", "the assertion grants no resource")
+	default:
+		granted, fromDefault = slices.Clone(defaults), true
 	}
 	for _, res := range requested {
 		if !slices.Contains(granted, res) {
-			return nil, newOAuthErr(http.StatusBadRequest, "invalid_target", "resource %q is not granted by the assertion", res)
+			return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_target", "resource %q is not granted by the assertion", res)
 		}
 	}
 	if len(requested) > 0 {
-		return requested, nil
+		return requested, fromDefault, nil
 	}
-	return granted, nil
+	return granted, fromDefault, nil
 }
 
 func grantedScope(raw map[string]any, requested string) (string, *oauthError) {
@@ -507,6 +523,27 @@ func grantedScope(raw map[string]any, requested string) (string, *oauthError) {
 		}
 	}
 	return strings.Join(strings.Fields(requested), " "), nil
+}
+
+// resourceClaim reads the ID-JAG `resource` claim: a non-empty string
+// or a non-empty array of them (draft -06 §3.1). Anything else, an
+// empty string or array included, is not ok.
+func resourceClaim(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case string:
+		return []string{t}, t != ""
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok || s == "" {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, len(out) > 0
+	}
+	return nil, false
 }
 
 // audienceValues normalises a string-or-array claim.

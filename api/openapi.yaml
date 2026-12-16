@@ -1905,7 +1905,7 @@ components:
           type: array
           items:
             type: string
-          description: RFC 8707. Must be a subset of the ID-JAG's resource.
+          description: RFC 8707. Must be a subset of the ID-JAG's resource, or of the IdP's configured resources when the ID-JAG has none.
         scope:
           type: string
           description: Must be a subset of the ID-JAG's scope.

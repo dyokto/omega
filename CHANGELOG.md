@@ -11,10 +11,12 @@ changes (see [SECURITY.md](SECURITY.md)).
 ### Added
 
 - **Federation failover between a peer's bundle endpoints** ([ADR 0025](docs/adr/0025-federation-endpoint-failover.md)). A `--federate-with` entry can repeat `url=` for a peer trust domain served from several regions. Each poll tries them in order and keeps the first bundle that verifies; when none answers, the last bundle fetched stays in service and the peer is reported stale once it is older than its refresh interval. Endpoint switches, stale peers and their recovery are recorded in the audit chain as `federation.peer`, and the new metrics `omega_federation_bundle_fetches_total`, `omega_federation_peer_endpoint`, `omega_federation_peer_last_success_timestamp_seconds` and `omega_federation_peer_stale` report the same. `examples/federation` now runs one peer in two regions and stops one.
+- **`--id-jag-idp` takes `resource=<uri>` (repeatable)**: the resources an ID-JAG from that IdP grants when it has no `resource` claim, as the draft allows (-06 §5.2). Keycloak's ID-JAG issuer never sets the claim, so without this no Keycloak-issued ID-JAG could be redeemed. Only an absent claim falls back to the list; an empty or malformed one is refused. The client may still only narrow the list, and the audit row records `resource_from: idp_default`. See [ADR 0026](docs/adr/0026-id-jag-default-resources.md).
 
 ### Changed
 
 - `--federate-with` refuses endpoint URLs that carry userinfo, as SPIFFE Federation §5.2.1.1 and §5.2.2.1 require.
+- **An ID-JAG with no `resource` claim, from an IdP without `resource=`, is refused with `invalid_grant`** instead of `invalid_target`, which the draft requires.
 
 ## [0.17.1] - 2026-12-16
 

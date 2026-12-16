@@ -47,6 +47,11 @@ type IDPConfig struct {
 	RequiredTyp string
 	// ExactAudience requires `aud` to hold exactly one value.
 	ExactAudience bool
+	// DefaultResources is used by the ID-JAG grant only: the resources
+	// an ID-JAG from this IdP grants when it has no `resource` claim
+	// (draft-ietf-oauth-identity-assertion-authz-grant-06 §5.2). Empty
+	// means such an ID-JAG is refused.
+	DefaultResources []string
 }
 
 // Validate returns nil iff the config is internally consistent.
