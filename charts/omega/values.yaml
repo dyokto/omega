@@ -66,6 +66,10 @@ server:
         group: cert-manager.io
       # Empty: the server Service's in-cluster names.
       dnsNames: []
+      # The server reads its certificate only at start. After cert-manager
+      # renews it, restart the server (kubectl rollout restart, or a tool
+      # such as Reloader watching the Secret) before the old one expires,
+      # that is within renewBefore of the renewal.
       duration: ""
       renewBefore: ""
     # CA bundle client certificates must chain to (--client-ca): the

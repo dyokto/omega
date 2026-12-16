@@ -7,14 +7,34 @@ Server: {{ include "omega.serverName" . }} (StatefulSet, replicas: {{ .Values.se
 Agent : {{ include "omega.agentName" . }} (DaemonSet, socket: {{ .Values.agent.socketPath }})
 {{- end }}
 
+{{- $port := .Values.server.service.port }}
+{{- $name := include "omega.serverName" . }}
+{{- $url := printf "http://127.0.0.1:%v" $port }}
+{{- $opts := "" }}
+{{- if .Values.server.tls.enabled }}
+{{- $url = printf "https://%s:%v" $name $port }}
+{{- $opts = printf " --cacert ca.crt --resolve %s:%v:127.0.0.1" $name $port }}
+{{- if .Values.server.tls.clientCA.secretName }}
+{{- $opts = printf "%s --cert client.crt --key client.key" $opts }}
+{{- end }}
+{{- end }}
+
 Test connectivity:
 
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "omega.serverName" . }} {{ .Values.server.service.port }}:{{ .Values.server.service.port }}
-  curl -s http://127.0.0.1:{{ .Values.server.service.port }}/healthz
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $name }} {{ $port }}:{{ $port }}
+  curl -s{{ $opts }} {{ $url }}/healthz
+{{- if .Values.server.tls.enabled }}
+
+  ca.crt is the CA that signed the server certificate.
+{{- if .Values.server.tls.clientCA.secretName }}
+  client.crt and client.key are a client certificate issued by the CA in
+  Secret {{ .Values.server.tls.clientCA.secretName }}.
+{{- end }}
+{{- end }}
 
 Evaluate a policy decision (AuthZEN 1.0):
 
-  curl -sS -X POST http://127.0.0.1:{{ .Values.server.service.port }}/access/v1/evaluation \
+  curl -sS{{ $opts }} -X POST {{ $url }}/access/v1/evaluation \
     -H 'Content-Type: application/json' \
     -d '{"subject":{"type":"Spiffe","id":"spiffe://{{ .Values.server.trustDomain }}/example/web"},
          "action":{"name":"GET"},

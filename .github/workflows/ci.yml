@@ -134,6 +134,8 @@ jobs:
           grep -qF 'tcpSocket:' <<<"$(helm template omega charts/omega "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.requireAuth=true)"
           grep -qF 'kind: Certificate' <<<"$(helm template omega charts/omega --set agent.enabled=false --set server.tls.enabled=true \
             --set server.tls.certManager.enabled=true --set server.tls.certManager.issuerRef.name=ca)"
+          # An agent-only install does not check server.tls.
+          helm template omega charts/omega --set server.enabled=false --set server.tls.enabled=true > /dev/null
           # Settings the chart must refuse.
           refuse() {
             if helm template omega charts/omega "$@" >/dev/null 2>&1; then

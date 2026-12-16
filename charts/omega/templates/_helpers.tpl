@@ -76,6 +76,7 @@ Refuse TLS and client-authentication settings the server or the agent
 would reject at startup, or that cannot work together.
 */}}
 {{- define "omega.validateTLS" -}}
+{{- if .Values.server.enabled -}}
 {{- $s := .Values.server -}}
 {{- if $s.tls.enabled -}}
 {{- if eq (empty $s.tls.secretName) (not $s.tls.certManager.enabled) -}}
@@ -104,5 +105,6 @@ would reject at startup, or that cannot work together.
 {{- end -}}
 {{- if and $s.requireAuth .Values.agent.enabled .Values.agent.k8sWorkloadAttestor.enabled -}}
 {{- fail "agent.k8sWorkloadAttestor needs a server without --require-auth: under it, POST /v1/svid issues only the caller's own identity (ADR 0020)" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
