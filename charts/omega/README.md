@@ -29,7 +29,7 @@ See [`values.yaml`](values.yaml) for the full schema. Notable knobs:
 | `server.uiProxy.audience` / `.maxTokenTTL` | `""` | `--ui-proxy-audience` and `--ui-proxy-max-token-ttl`; unset keeps `omega-ui` and `1h` |
 | `server.tls.enabled` | `false` | HTTPS on the server (`--tls-cert`, `--tls-key`); the probes switch to HTTPS. See [TLS and client certificates](#tls-and-client-certificates) |
 | `server.tls.secretName` | `""` | `kubernetes.io/tls` Secret with the serving certificate; or set `server.tls.certManager` |
-| `server.tls.certManager.enabled` / `.issuerRef` / `.dnsNames` / `.duration` / `.renewBefore` | `false` | Create a cert-manager `Certificate` (Secret `<release>-server-tls`); `dnsNames` defaults to the server Service's names |
+| `server.tls.certManager.enabled` / `.issuerRef` / `.dnsNames` / `.duration` / `.renewBefore` | `false` | Create a cert-manager `Certificate` (Secret `<fullname>-server-tls`, the server StatefulSet name plus `-tls`); `dnsNames` defaults to the server Service's names |
 | `server.tls.clientCA.secretName` / `.key` | `""` / `ca.crt` | `--client-ca`: CA bundle client certificates must chain to |
 | `server.requireAuth` | `false` | `--require-auth`: writes, issuance and the PDP need a verified client certificate; needs `server.tls.clientCA` |
 | `server.clientCertOptional` | `false` | `--client-cert-optional` ([ADR 0012](../../docs/adr/0012-optional-client-certificates.md)); needs `server.requireAuth` |
