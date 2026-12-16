@@ -372,6 +372,9 @@ jobs:
       - name: lint
         working-directory: ui
         run: npm run lint
+      - name: test
+        working-directory: ui
+        run: npm test
       - name: build
         working-directory: ui
         run: npm run build

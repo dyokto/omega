@@ -2,6 +2,11 @@
  * Server-only OpenID Connect relying party: the authorization code flow
  * with PKCE (RFC 7636, S256) and the refresh_token grant.
  *
+ * A refresh response may carry a new refresh token, which replaces the
+ * old one (RFC 6749 section 6, rotation per RFC 9700 section 4.14.2),
+ * and a new ID token, which must name the person and the login the
+ * session started with (OIDC Core 12.2).
+ *
  * The ID token comes straight from the token endpoint over TLS, so its
  * signature is not checked here (OIDC Core 3.1.3.7, item 6): omega
  * checks it against the IdP's JWKS when the UI exchanges the token at
@@ -17,11 +22,13 @@ const Discovery = z.object({
   issuer: z.string(),
   authorization_endpoint: z.string().url(),
   token_endpoint: z.string().url(),
+  claims_supported: z.array(z.string()).optional().catch(undefined),
 });
 type Discovery = z.infer<typeof Discovery>;
 
+// A refresh response may leave out the ID token (OIDC Core 12.2).
 const TokenResponse = z.object({
-  id_token: z.string().min(1),
+  id_token: z.string().min(1).optional(),
   refresh_token: z.string().optional(),
 });
 export type Tokens = z.infer<typeof TokenResponse>;
@@ -32,6 +39,9 @@ const IDClaims = z.object({
   exp: z.number(),
   sub: z.string(),
   nonce: z.string().optional(),
+  // Read only when well-formed, so a malformed one is treated as absent.
+  auth_time: z.number().optional().catch(undefined),
+  azp: z.string().optional().catch(undefined),
   name: z.string().optional(),
   preferred_username: z.string().optional(),
   email: z.string().optional(),
@@ -48,7 +58,10 @@ async function discover(cfg: AuthConfig): Promise<Discovery> {
   if (discovered?.issuer === cfg.issuer && Date.now() - discovered.at < 5 * 60_000) {
     return discovered.doc;
   }
-  const res = await fetch(`${cfg.issuer}/.well-known/openid-configuration`, { cache: "no-store" });
+  const res = await fetch(`${cfg.issuer}/.well-known/openid-configuration`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!res.ok) throw new Error(`OIDC discovery answered ${res.status}`);
   const doc = Discovery.parse(await res.json());
   if (doc.issuer.replace(/\/+$/, "") !== cfg.issuer) {
@@ -70,15 +83,28 @@ async function discover(cfg: AuthConfig): Promise<Discovery> {
   return doc;
 }
 
+/**
+ * reauthSupported says whether the IdP's discovery lists auth_time in
+ * claims_supported (Discovery 1.0 section 3), so a sign-in with
+ * prompt=login can be checked to have happened.
+ */
+export async function reauthSupported(cfg: AuthConfig): Promise<boolean> {
+  try {
+    return (await discover(cfg)).claims_supported?.includes("auth_time") ?? false;
+  } catch {
+    return false;
+  }
+}
+
 export const redirectURI = (cfg: AuthConfig) => new URL("/api/auth/callback", cfg.uiUrl).href;
 
 export async function authorizeURL(
   cfg: AuthConfig,
-  p: { state: string; nonce: string; verifier: string },
+  p: { state: string; nonce: string; verifier: string; reauth?: boolean },
 ): Promise<string> {
   const doc = await discover(cfg);
   const url = new URL(doc.authorization_endpoint);
-  url.search = new URLSearchParams({
+  const params = new URLSearchParams({
     response_type: "code",
     client_id: cfg.clientId,
     redirect_uri: redirectURI(cfg),
@@ -87,7 +113,15 @@ export async function authorizeURL(
     nonce: p.nonce,
     code_challenge: pkceChallenge(p.verifier),
     code_challenge_method: "S256",
-  }).toString();
+  });
+  if (p.reauth) {
+    // OIDC Core 3.1.2.1: prompt=login asks the IdP to sign the person in
+    // again instead of reusing its own session. max_age=0 asks the same
+    // and makes auth_time required, so the callback can check it did.
+    params.set("prompt", "login");
+    params.set("max_age", "0");
+  }
+  url.search = params.toString();
   return url.href;
 }
 
@@ -122,21 +156,33 @@ async function tokenRequest(cfg: AuthConfig, form: Record<string, string>): Prom
   return TokenResponse.parse(json);
 }
 
-export const redeemCode = (cfg: AuthConfig, code: string, verifier: string) =>
-  tokenRequest(cfg, {
-    grant_type: "authorization_code",
-    code,
-    redirect_uri: redirectURI(cfg),
-    code_verifier: verifier,
-  });
+const withIDToken = (t: Tokens, grant: string) => {
+  if (!t.id_token) throw new Error(`the IdP returned no ID token for the ${grant} grant`);
+  return { ...t, id_token: t.id_token };
+};
 
-export const refresh = (cfg: AuthConfig, refreshToken: string) =>
-  tokenRequest(cfg, { grant_type: "refresh_token", refresh_token: refreshToken });
+export const redeemCode = async (cfg: AuthConfig, code: string, verifier: string) =>
+  withIDToken(
+    await tokenRequest(cfg, {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectURI(cfg),
+      code_verifier: verifier,
+    }),
+    "authorization_code",
+  );
+
+// omega renews the person's JWT-SVID only from an ID token, so a
+// refresh without one cannot renew it.
+export const refresh = async (cfg: AuthConfig, refreshToken: string) =>
+  withIDToken(
+    await tokenRequest(cfg, { grant_type: "refresh_token", refresh_token: refreshToken }),
+    "refresh_token",
+  );
 
 /**
  * checkIDToken reads the ID token's claims and checks the issuer, the
- * audience, the expiry and, on a login, the nonce. A refreshed ID token
- * carries no nonce, or the one from the login (OIDC Core 12.2).
+ * audience, the expiry and, on a login, the nonce.
  */
 export function checkIDToken(cfg: AuthConfig, idToken: string, nonce?: string): IDClaims {
   const parts = idToken.split(".");
@@ -150,4 +196,62 @@ export function checkIDToken(cfg: AuthConfig, idToken: string, nonce?: string): 
   if (nonce !== undefined && claims.nonce !== nonce)
     throw new Error("the ID token's nonce does not match the login");
   return claims;
+}
+
+/** How far the IdP's clock may run behind ours when auth_time is checked. */
+const CLOCK_SKEW_S = 60;
+
+/**
+ * checkReauth checks that the IdP signed the person in during a login
+ * that asked for it with max_age=0 (startedAt in ms): auth_time must be
+ * present (OIDC Core 3.1.2.1) and not older than the login.
+ */
+export function checkReauth(claims: IDClaims, startedAt: number) {
+  if (claims.auth_time === undefined) {
+    throw new Error("the IdP did not say when it signed the person in (no auth_time)");
+  }
+  if (claims.auth_time < Math.floor(startedAt / 1000) - CLOCK_SKEW_S) {
+    throw new Error("the IdP did not sign the person in again");
+  }
+}
+
+/** The claims of the login's ID token a refreshed one must repeat. */
+export type LoginClaims = Pick<IDClaims, "sub" | "aud" | "azp" | "auth_time" | "nonce">;
+
+const sameAud = (a: IDClaims["aud"], b: IDClaims["aud"]) => {
+  const x = [a].flat().sort();
+  const y = [b].flat().sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+// A claim only one of the two tokens carries is not compared.
+const differs = <T>(a: T | undefined, b: T | undefined) =>
+  a !== undefined && b !== undefined && a !== b;
+
+/**
+ * checkSameLogin checks the claims of an ID token from a refresh,
+ * already checked with checkIDToken, against the login's (OIDC Core
+ * 12.2): the same sub and aud, the same azp where both carry one, and
+ * no nonce or the login's. auth_time may not go back; it may move
+ * forward, because IdPs such as Keycloak record a later
+ * re-authentication in the same IdP session.
+ */
+export function checkSameLogin(claims: IDClaims, login: LoginClaims) {
+  if (claims.sub !== login.sub) throw new Error("the refreshed ID token names another person");
+  if (!sameAud(claims.aud, login.aud)) {
+    throw new Error("the refreshed ID token's aud differs from the login's");
+  }
+  if (differs(claims.azp, login.azp)) {
+    throw new Error("the refreshed ID token's azp differs from the login's");
+  }
+  if (
+    claims.auth_time !== undefined &&
+    login.auth_time !== undefined &&
+    claims.auth_time < login.auth_time
+  ) {
+    throw new Error("the refreshed ID token's auth_time is before the login's");
+  }
+  if (claims.nonce !== undefined && claims.nonce !== login.nonce) {
+    throw new Error("the refreshed ID token's nonce is not the login's");
+  }
 }

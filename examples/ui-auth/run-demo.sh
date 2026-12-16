@@ -13,7 +13,8 @@
 #   5. drive.py signs alice in (authorization code + PKCE), then creates,
 #      updates and deletes a policy through the UI's /api/omega routes and
 #      checks the CSRF and origin checks, the 412 on a stale ETag, the
-#      audit rows (actor alice, via the UI) and sign-out, and that a
+#      audit rows (actor alice, via the UI), sign-out, a sign-in that asks
+#      the IdP to sign alice in again (prompt=login), and that a
 #      login started on one replica finishes on the other.
 set -euo pipefail
 

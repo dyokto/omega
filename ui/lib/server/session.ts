@@ -20,7 +20,14 @@ import {
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import type { AuthConfig } from "./config";
-import { checkIDToken, type IDClaims, random, refresh } from "./oidc";
+import {
+  checkIDToken,
+  checkSameLogin,
+  type IDClaims,
+  type LoginClaims,
+  random,
+  refresh,
+} from "./oidc";
 import { omegaJSON } from "./upstream";
 
 export const SESSION_COOKIE = "__Host-omega-session";
@@ -42,6 +49,8 @@ export type Session = {
   userToken: string;
   tokenExpiresAt: number;
   refreshToken?: string;
+  /** The login's ID token claims a refreshed ID token must repeat. */
+  login: LoginClaims;
   expiresAt: number;
   renewing?: Promise<Session | undefined>;
 };
@@ -52,6 +61,8 @@ const PendingLogin = z.object({
   verifier: z.string(),
   returnTo: z.string(),
   expiresAt: z.number(),
+  // Set when the login asked the IdP to sign the person in again.
+  reauthSince: z.number().optional(),
 });
 export type PendingLogin = z.infer<typeof PendingLogin>;
 
@@ -107,13 +118,16 @@ function unseal(cfg: AuthConfig, cookie: string): PendingLogin | undefined {
 export function startLogin(
   cfg: AuthConfig,
   returnTo: string,
+  reauth = false,
 ): { login: PendingLogin; cookie: string } {
-  const login = {
+  const now = Date.now();
+  const login: PendingLogin = {
     state: random(),
     nonce: random(),
     verifier: random(48),
     returnTo,
-    expiresAt: Date.now() + LOGIN_TTL_MS,
+    expiresAt: now + LOGIN_TTL_MS,
+    ...(reauth ? { reauthSince: now } : {}),
   };
   return { login, cookie: seal(cfg, login) };
 }
@@ -171,6 +185,13 @@ export async function createSession(
     csrf: random(),
     name: displayName(claims),
     refreshToken,
+    login: {
+      sub: claims.sub,
+      aud: claims.aud,
+      azp: claims.azp,
+      auth_time: claims.auth_time,
+      nonce: claims.nonce,
+    },
     expiresAt: Date.now() + cfg.sessionMaxAge * 1000,
     ...ex,
   };
@@ -208,23 +229,38 @@ export async function currentSession(
 
 async function renew(cfg: AuthConfig, s: Session): Promise<Session | undefined> {
   if (s.refreshToken) {
+    let fresh: { idToken: string; claims: IDClaims } | undefined;
     try {
       const tokens = await refresh(cfg, s.refreshToken);
-      const claims = checkIDToken(cfg, tokens.id_token);
-      const ex = await exchangeIDToken(cfg, tokens.id_token);
-      if (ex.spiffeId !== s.spiffeId) {
-        // The person must not change under a session.
+      // With rotation the old refresh token is spent: keep the new one
+      // at once (RFC 6749 section 6), so a failure below cannot lose it.
+      if (tokens.refresh_token) s.refreshToken = tokens.refresh_token;
+      fresh = { idToken: tokens.id_token, claims: checkIDToken(cfg, tokens.id_token) };
+    } catch {
+      // The IdP refused or sent a bad ID token: do not ask again.
+      s.refreshToken = undefined;
+    }
+    if (fresh) {
+      try {
+        checkSameLogin(fresh.claims, s.login);
+      } catch {
+        // Not the login's person or login: end the session now.
         store.sessions.delete(s.id);
         return undefined;
       }
-      Object.assign(s, ex, {
-        name: displayName(claims),
-        refreshToken: tokens.refresh_token ?? s.refreshToken,
-      });
-      return s;
-    } catch {
-      // The IdP or omega refused: do not ask again.
-      s.refreshToken = undefined;
+      try {
+        const ex = await exchangeIDToken(cfg, fresh.idToken);
+        if (ex.spiffeId !== s.spiffeId) {
+          // The person must not change under a session.
+          store.sessions.delete(s.id);
+          return undefined;
+        }
+        Object.assign(s, ex, { name: displayName(fresh.claims) });
+        return s;
+      } catch {
+        // omega refused or was briefly unavailable (a follower answers
+        // 503): keep the refresh token and try again on the next request.
+      }
     }
   }
   // Without a renewal the token serves out its remaining time.

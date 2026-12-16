@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { authState } from "@/lib/server/config";
+import { reauthSupported } from "@/lib/server/oidc";
 import { currentSession } from "@/lib/server/session";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,15 @@ export async function GET(req: NextRequest) {
   }
   const s = await currentSession(auth.config, req);
   if (!s || s === "expired") {
-    return NextResponse.json({ configured: true, expired: s === "expired" }, { headers });
+    // reauth: whether "Another account" (prompt=login) can be offered.
+    return NextResponse.json(
+      {
+        configured: true,
+        expired: s === "expired",
+        reauth: await reauthSupported(auth.config),
+      },
+      { headers },
+    );
   }
   return NextResponse.json(
     {

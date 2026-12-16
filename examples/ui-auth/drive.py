@@ -3,7 +3,7 @@
 It signs alice in to the UI (authorization code + PKCE against the mock
 IdP, following the redirects by hand so every cookie is visible), then
 manages a Cedar policy through the UI's /api/omega routes and checks the
-audit chain. With a second replica's URL, it also checks that a login
+audit chain and a sign-in that makes the IdP sign alice in again. With a second replica's URL, it also checks that a login
 started on one replica finishes on the other.
 Usage: drive.py <ui-url> <alice-spiffe-id> <ui-spiffe-id> [<replica-url>]
 """
@@ -155,6 +155,22 @@ st, _, _ = request("POST", f"{UI}/api/auth/logout", None, write, session_cookie)
 check(st == 204, "sign out")
 st, _, b = request("POST", f"{UI}/api/omega/v1/policies", {"id": "demo", "text": POLICY}, write, session_cookie)
 check(st == 401, "the ended session no longer writes")
+
+st, _, b = request("GET", f"{UI}/api/auth/session")
+check(jbody(b).get("reauth") is True, "the UI offers Another account, since the IdP lists auth_time")
+# "Another account" asks the IdP to sign alice in again (prompt=login,
+# max_age=0) instead of reusing its session; the callback checks the ID
+# token's auth_time says it did.
+st, h, _ = request("GET", f"{UI}/api/auth/login?return_to=/&prompt=login")
+jar = set_cookies(h)
+q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h["Location"]).query))
+check(q.get("prompt") == "login" and q.get("max_age") == "0", "a re-authentication asks the IdP for prompt=login and max_age=0")
+st, h, _ = request("GET", h["Location"])
+st, h, _ = request("GET", h["Location"], cookies=jar)
+check(st == 303 and "login_error" not in h["Location"] and set_cookies(h).get("__Host-omega-session"), f"the IdP signs alice in again and the UI accepts it ({st} {h['Location']})")
+st, h, _ = request("GET", f"{UI}/api/auth/login?return_to=/")
+q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h["Location"]).query))
+check("prompt" not in q and "max_age" not in q, "a plain sign-in reuses the IdP session")
 
 # A login started on one replica finishes on another that shares the
 # login secret.

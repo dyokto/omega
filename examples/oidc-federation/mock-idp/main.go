@@ -15,7 +15,9 @@
 // wants. /authorize and /token serve a web UI that signs people in
 // (examples/ui-auth). /authorize has no login page: it signs in the
 // person named by --login-username at once, so a script can follow the
-// redirects.
+// redirects. Like a real IdP it keeps one sign-in session and reuses it,
+// signing the person in again only on prompt=login or a max_age the
+// session is older than; ID tokens carry its auth_time.
 package main
 
 import (
@@ -30,6 +32,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -59,6 +62,7 @@ type grant struct {
 	redirectURI string
 	challenge   string
 	nonce       string
+	authTime    time.Time
 	expires     time.Time
 }
 
@@ -110,6 +114,11 @@ func main() {
 	idTokenTTL := flag.Duration("id-token-ttl", 5*time.Minute, "lifetime of the ID tokens /token issues")
 	flag.Parse()
 	pending := &grants{m: map[string]grant{}}
+	// signedInAt is when the IdP's own session signed the person in.
+	var (
+		sessionMu  sync.Mutex
+		signedInAt time.Time
+	)
 
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -143,6 +152,7 @@ func main() {
 			"code_challenge_methods_supported":      []string{"S256"},
 			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"ES256"},
+			"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "preferred_username", "email"},
 		})
 	})
 
@@ -204,7 +214,7 @@ func main() {
 		_ = json.NewEncoder(w).Encode(signResponse{IDToken: tok})
 	})
 
-	signIDToken := func(nonce string) (string, error) {
+	signIDToken := func(nonce string, authTime time.Time) (string, error) {
 		now := time.Now()
 		std := jwt.Claims{
 			Issuer:   issuer,
@@ -213,7 +223,7 @@ func main() {
 			IssuedAt: jwt.NewNumericDate(now),
 			Expiry:   jwt.NewNumericDate(now.Add(*idTokenTTL)),
 		}
-		extra := map[string]any{"preferred_username": *loginUsername, "email": *loginSub}
+		extra := map[string]any{"preferred_username": *loginUsername, "email": *loginSub, "auth_time": authTime.Unix()}
 		if nonce != "" {
 			extra["nonce"] = nonce
 		}
@@ -243,9 +253,19 @@ func main() {
 			v.Set("error", "invalid_request")
 			v.Set("error_description", "PKCE with S256 is required")
 		default:
+			now := time.Now()
+			sessionMu.Lock()
+			maxAge, err := strconv.Atoi(q.Get("max_age"))
+			stale := err == nil && now.Sub(signedInAt) > time.Duration(maxAge)*time.Second
+			if signedInAt.IsZero() || q.Get("prompt") == "login" || stale {
+				signedInAt = now
+				log.Printf("mock-idp: signed %s in", *loginUsername)
+			}
+			authTime := signedInAt
+			sessionMu.Unlock()
 			v.Set("code", pending.put(grant{
 				clientID: *clientID, redirectURI: *redirectURI, challenge: q.Get("code_challenge"),
-				nonce: q.Get("nonce"), expires: time.Now().Add(time.Minute),
+				nonce: q.Get("nonce"), authTime: authTime, expires: now.Add(time.Minute),
 			}))
 		}
 		back.RawQuery = v.Encode()
@@ -289,7 +309,7 @@ func main() {
 			tokenError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
 			return
 		}
-		tok, err := signIDToken(g.nonce)
+		tok, err := signIDToken(g.nonce, g.authTime)
 		if err != nil {
 			tokenError(w, http.StatusInternalServerError, "server_error", err.Error())
 			return

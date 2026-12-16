@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { authState } from "@/lib/server/config";
-import { authorizeURL } from "@/lib/server/oidc";
+import { authorizeURL, reauthSupported } from "@/lib/server/oidc";
 import { cookieOptions, LOGIN_COOKIE, startLogin } from "@/lib/server/session";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +20,9 @@ function safeReturnTo(raw: string | null): string {
 
 // GET /api/auth/login starts the authorization code flow with PKCE. The
 // state is bound to this browser by a short-lived cookie, so a login
-// another site starts cannot be completed in this browser.
+// another site starts cannot be completed in this browser. With
+// prompt=login the IdP is asked to sign the person in again rather than
+// reuse its own session, to switch person or after a suspected misuse.
 export async function GET(req: NextRequest) {
   const auth = authState();
   if (auth.kind !== "on") {
@@ -29,13 +31,27 @@ export async function GET(req: NextRequest) {
       { status: 404 },
     );
   }
+  const q = req.nextUrl.searchParams;
+  if (q.get("prompt") === "login" && !(await reauthSupported(auth.config))) {
+    return NextResponse.json(
+      {
+        error:
+          "the IdP does not list auth_time in claims_supported, so a forced sign-in cannot be checked",
+      },
+      { status: 400 },
+    );
+  }
   const { login, cookie } = startLogin(
     auth.config,
-    safeReturnTo(req.nextUrl.searchParams.get("return_to")),
+    safeReturnTo(q.get("return_to")),
+    q.get("prompt") === "login",
   );
   let location: string;
   try {
-    location = await authorizeURL(auth.config, login);
+    location = await authorizeURL(auth.config, {
+      ...login,
+      reauth: login.reauthSince !== undefined,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: `cannot reach the IdP: ${(err as Error).message}` },
