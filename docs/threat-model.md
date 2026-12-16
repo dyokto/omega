@@ -155,7 +155,7 @@ open CA. This is the threat the startup warning names.
   /v1/attest/join-token` redeems a single-use token that only a
   `--domain-root-admin` can create, for a SPIFFE ID under
   `--join-token-id-prefix` that is not a root admin or `--ui-proxy`
-  ([ADR 0025](adr/0025-join-token-attestor.md)). Refusals on these
+  ([ADR 0026](adr/0026-join-token-attestor.md)). Refusals on these
   enrolment paths are recorded at most once a minute per kind, so an
   unauthenticated caller cannot grow the audit chain at will.
 - Residual risk: **`--require-auth` defaults to false**, which

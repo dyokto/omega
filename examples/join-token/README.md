@@ -2,7 +2,7 @@
 
 A control plane under `--require-auth` and a node agent that gets its own SVID by redeeming a single-use join token, then authenticates to the control plane with it.
 
-See [docs/join-token.md](../../docs/join-token.md) for how it works and [ADR 0025](../../docs/adr/0025-join-token-attestor.md) for the design decision.
+See [docs/join-token.md](../../docs/join-token.md) for how it works and [ADR 0026](../../docs/adr/0026-join-token-attestor.md) for the design decision.
 
 ## Run
 

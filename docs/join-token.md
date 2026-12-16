@@ -1,6 +1,6 @@
 # Join tokens
 
-A join token lets a node agent get its own SVID, the one it presents to the control plane, on a machine with no platform identity to attest: bare metal, a VM outside a cloud, a laptop. A root admin creates a token for one SPIFFE ID, hands it to the node, and the agent redeems it once. It works like SPIRE's [`join_token`](https://github.com/spiffe/spire/blob/main/doc/plugin_server_nodeattestor_jointoken.md) node attestor, without SPIRE's registration entries. The design decision is [ADR 0025](adr/0025-join-token-attestor.md); the runnable demo is [`examples/join-token/`](../examples/join-token/).
+A join token lets a node agent get its own SVID, the one it presents to the control plane, on a machine with no platform identity to attest: bare metal, a VM outside a cloud, a laptop. A root admin creates a token for one SPIFFE ID, hands it to the node, and the agent redeems it once. It works like SPIRE's [`join_token`](https://github.com/spiffe/spire/blob/main/doc/plugin_server_nodeattestor_jointoken.md) node attestor, without SPIRE's registration entries. The design decision is [ADR 0026](adr/0026-join-token-attestor.md); the runnable demo is [`examples/join-token/`](../examples/join-token/).
 
 ## How it works
 
