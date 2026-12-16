@@ -1,4 +1,4 @@
-# ADR 0026: Join tokens for agents with no platform identity
+# ADR 0027: Join tokens for agents with no platform identity
 
 ## Status
 
