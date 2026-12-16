@@ -82,6 +82,8 @@ expect "Omega private key opened by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && echo k > /var/lib/omega/ca/ca.key && cat /var/lib/omega/ca/ca.key'
 EVT="rename" expect "Omega private key opened by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && echo k > /var/lib/omega/new && mv /var/lib/omega/new /var/lib/omega/ca/ca.key'
+EVT="unlink" expect "Omega private key opened by another process" \
+	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && touch /var/lib/omega/ca/ca.key && rm /var/lib/omega/ca/ca.key'
 expect "Omega Workload API socket replaced" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /run/omega && touch /run/omega/agent.sock && rm /run/omega/agent.sock'
 expect "Omega Workload API socket used from a shell tool" \
@@ -94,6 +96,8 @@ echo "[demo] omega itself trips none of them"
 # The server creates its CA key and database, and the agent removes the
 # stale socket before it binds, all as /usr/local/bin/omega.
 CGO_ENABLED=0 go -C "$REPO_ROOT" build -o "$WORK/omega" ./cmd/omega
+alerts() { grep -c '"rule":"' < <(docker logs "$NAME" 2>&1) || true; }
+before="$(alerts)"
 docker run --rm -v "$WORK/omega:/usr/local/bin/omega:ro" "$ALPINE_IMAGE" sh -c '
 	omega server --http-addr 127.0.0.1:8080 --data-dir /var/lib/omega >/dev/null 2>&1 &
 	mkdir -p /run/omega && touch /run/omega/agent.sock
@@ -102,11 +106,13 @@ docker run --rm -v "$WORK/omega:/usr/local/bin/omega:ro" "$ALPINE_IMAGE" sh -c '
 	sleep 3
 	test -S /run/omega/agent.sock'
 sleep 5
-if grep -q '"proc.exepath":"/usr/local/bin/omega"' < <(docker logs "$NAME" 2>&1); then
-	echo "FAIL: a rule fired for omega itself" >&2
-	docker logs "$NAME" 2>&1 | grep '"proc.exepath":"/usr/local/bin/omega"' >&2
+# Nothing in that container may raise an alert, omega or anything it starts.
+after="$(alerts)"
+if [[ "$after" != "$before" ]]; then
+	echo "FAIL: $((after - before)) alert(s) while omega ran" >&2
+	docker logs "$NAME" 2>&1 | grep '"rule":"' | tail -n "$((after - before))" >&2
 	exit 1
 fi
-echo "  no alerts for /usr/local/bin/omega"
+echo "  no alerts while omega ran"
 
 echo "[demo] PASS"
