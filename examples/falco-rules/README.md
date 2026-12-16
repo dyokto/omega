@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Omega Workload API socket replaced | CRITICAL | A process other than `omega` unlinks, renames or links a file in the agent's socket directory (`/run/omega`, `/var/run/omega`) or the default `/tmp/omega-agent.sock` | S1 |
 | Omega Workload API socket used from a shell tool | WARNING | A shell, `socat`, `nc`, `curl`, `grpcurl`, Python or Perl connects to `agent.sock` or `omega-agent.sock` | S1, S4 |
-| Omega private key opened by another process | CRITICAL | A process other than `omega` opens a `.key` file under `/var/lib/omega/ca`, `/etc/omega/bundle-signing` or `/etc/omega/agent-tls` | I1 |
+| Omega private key opened by another process | CRITICAL | A process other than `omega` opens a `.key` file under `/var/lib/omega/ca`, `/etc/omega/bundle-signing` or `/etc/omega/agent-tls`, or renames or links a file into one's place | I1 |
 | Omega state written by another process | ERROR | A process other than `omega` opens the SQLite database (`omega.db*` under `/var/lib/omega`) or the decision spool for writing, or removes or renames over one of them | T1, T2, T4 |
 | Unexpected process in an Omega container | ERROR | A program other than `/usr/local/bin/omega` starts in a container from `ghcr.io/dyokto/omega` | |
 

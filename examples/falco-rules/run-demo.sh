@@ -80,6 +80,8 @@ EVT="unlink" expect "Omega state written by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega && touch /var/lib/omega/omega.db && rm /var/lib/omega/omega.db'
 expect "Omega private key opened by another process" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && echo k > /var/lib/omega/ca/ca.key && cat /var/lib/omega/ca/ca.key'
+EVT="rename" expect "Omega private key opened by another process" \
+	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /var/lib/omega/ca && echo k > /var/lib/omega/new && mv /var/lib/omega/new /var/lib/omega/ca/ca.key'
 expect "Omega Workload API socket replaced" \
 	docker run --rm "$ALPINE_IMAGE" sh -c 'mkdir -p /run/omega && touch /run/omega/agent.sock && rm /run/omega/agent.sock'
 expect "Omega Workload API socket used from a shell tool" \
