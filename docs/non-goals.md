@@ -125,11 +125,15 @@ sees the actual application byte stream.
 
 The integration seams:
 
-| Mesh    | Integration                                                                          |
-| ------- | ------------------------------------------------------------------------------------ |
-| Envoy   | `ext_authz` → AuthZEN bridge (planned reference YAML, see roadmap)                   |
-| Istio   | SPIFFE trust bundle exchange; `omega agent` as the SPIRE-style identity for sidecars |
-| Linkerd | same SPIFFE-Workload-API compatibility surface as Istio                              |
+| Mesh    | Integration                                                                                                                                                                       |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Envoy   | `ext_authz` → AuthZEN bridge ([examples/envoy-ext-authz](../examples/envoy-ext-authz), [portero](https://github.com/dyokto/portero))                                               |
+| Istio   | `omega agent` as the sidecars' identity over SDS, AuthZEN through `AuthorizationPolicy` `CUSTOM` ([omega-integrations/istio](https://github.com/dyokto/omega-integrations/tree/main/istio)) |
+| Linkerd | `omega agent` as the proxy identity over the SPIFFE Workload API, in mesh expansion mode ([omega-integrations/linkerd](https://github.com/dyokto/omega-integrations/tree/main/linkerd))                    |
+
+Reference integrations for these and other out-of-tree projects
+(Gateway API, Crossplane, External Secrets Operator) live in
+[dyokto/omega-integrations](https://github.com/dyokto/omega-integrations).
 
 ## Omega is not a SIEM
 
