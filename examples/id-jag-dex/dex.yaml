@@ -1,0 +1,36 @@
+# Dex as the enterprise IdP that issues ID-JAGs for omega.
+# run-demo.sh substitutes the ports.
+issuer: http://127.0.0.1:DEX_PORT/dex
+storage:
+  type: memory
+web:
+  http: 127.0.0.1:DEX_PORT
+enablePasswordDB: true
+oauth2:
+  # The agent signs alice in through the password grant so the demo
+  # needs no browser.
+  passwordConnector: local
+  skipApprovalScreen: true
+  tokenExchange:
+    tokenTypes:
+      - urn:ietf:params:oauth:token-type:id_token
+      - urn:ietf:params:oauth:token-type:id-jag
+staticClients:
+  # The agent's client at Dex. Its policy lets it ask for ID-JAGs
+  # addressed to omega, and audienceClientIDs puts the agent's SPIFFE ID,
+  # its identifier at omega, in the ID-JAG's client_id.
+  - id: claude-code
+    secret: demo-secret
+    name: claude-code
+    redirectURIs: ['http://127.0.0.1/unused']
+    idJAGPolicies:
+      allowedAudiences: ["https://omega.demo.local"]
+      allowedScopes: ["issues:read"]
+      audienceClientIDs:
+        "https://omega.demo.local": "spiffe://omega.local/agents/claude-code"
+staticPasswords:
+  # password: "password"
+  - email: alice@example.com
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: alice
+    userID: alice

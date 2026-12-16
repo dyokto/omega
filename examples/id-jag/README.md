@@ -24,4 +24,6 @@ It builds and starts three processes, then runs the agent:
 
 ## Against a real IdP
 
+[id-jag-dex](../id-jag-dex/) runs these steps with Dex issuing the ID-JAG.
+
 Point `--id-jag-idp` at an IdP that issues ID-JAGs for Omega's `--issuer-url`, and register the agent there with Omega as the target and its SPIFFE ID as the client identifier the IdP puts in `client_id`. In production run Omega with `--require-auth` and `--client-ca`, and have the agent authenticate with the X.509-SVID it gets from the SPIFFE Workload API. The demo uses the open `POST /v1/svid/jwt` with `--id-jag-insecure-client-binding` instead, which is why Omega logs a development-only warning.

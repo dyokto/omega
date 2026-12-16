@@ -229,6 +229,8 @@ What each client step shows, and what the script asserts afterwards:
 
 `make down` stops everything and removes `/tmp/omega-id-jag-demo`.
 
+[`examples/id-jag-dex/`](../examples/id-jag-dex/) runs the same agent against [Dex](https://dexidp.io/), which issues ID-JAGs from a pinned commit, and lists the Dex settings Omega needs: `aud` must be Omega's issuer and `client_id` the agent's SPIFFE ID.
+
 ## Limits
 
 These follow from the draft or are deliberate. ADR 0011 explains each.
