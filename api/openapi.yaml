@@ -538,10 +538,11 @@ paths:
         audit row, before issuance, and the SVID is for the SPIFFE ID
         the token was created for; `error` is recorded if issuance then
         fails. The identity rules of `POST /v1/join-tokens` are checked
-        again (403, token left unspent). Unknown or expired tokens are
-        recorded as `deny` at most once a minute, with a `suppressed`
-        count. Returns
-        `501` in `spire-upstream` identity mode.
+        again (403, token left unspent). Refusals (unknown or expired
+        token, a row that fails its MAC check, a refused identity) are
+        recorded as `deny` at most once a minute per kind, with a
+        `suppressed` count. Returns `501` in `spire-upstream` identity
+        mode.
       requestBody:
         required: true
         content:

@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -133,13 +134,15 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request) {
 		deny(reason)
 		return
 	}
+	// Bound the integer before converting, so a huge value cannot wrap
+	// around into the allowed range.
+	if req.TTLSeconds < 0 || req.TTLSeconds > int(MaxJoinTokenTTL/time.Second) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("ttl_seconds must be between 1 and %d", int(MaxJoinTokenTTL/time.Second)))
+		return
+	}
 	ttl := DefaultJoinTokenTTL
 	if req.TTLSeconds != 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
-	}
-	if ttl <= 0 || ttl > MaxJoinTokenTTL {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("ttl_seconds must be between 1 and %d", int(MaxJoinTokenTTL/time.Second)))
-		return
 	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -185,11 +188,12 @@ var errJoinTokenIDRefused = errors.New("join token refused")
 // once spent, the token is gone even if issuance then fails, as SPIRE's
 // join_token node attestor deletes it before signing.
 //
-// The route is reachable without a client certificate, so refusals of
-// unknown or expired tokens are audited at most once per
-// refusalAuditWindow, counting the ones in between; a row that does not
-// verify under the audit keyring, and a token whose identity is now
-// refused, are always audited.
+// The route is reachable without a client certificate, and a refused
+// token stays in place (an unverified row for inspection, a refused
+// identity rolled back), so it could be replayed. Refusals are therefore
+// audited at most once per refusalAuditWindow for each kind (unknown or
+// expired, unverified, refused identity), counting the ones in between;
+// the storage layer also logs every unverified row.
 func (s *Server) attestJoinToken(w http.ResponseWriter, r *http.Request) {
 	var req JoinTokenAttestRequest
 	if !decodeJSONBody(w, r, &req) {
@@ -230,13 +234,14 @@ func (s *Server) attestJoinToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	case errors.Is(err, storage.ErrJoinTokenUnverified):
-		s.audit(r.Context(), storage.AuditEvent{Kind: "attest.join_token", Decision: "deny",
-			Payload: mustJSON(map[string]string{"id": tokenID, "error": err.Error()})})
+		slog.Warn("join token row failed its MAC check", "id", tokenID)
+		s.auditLimited(r.Context(), "attest.join_token\x00unverified", storage.AuditEvent{Kind: "attest.join_token", Decision: "deny"},
+			map[string]any{"id": tokenID, "error": err.Error()})
 		writeErr(w, http.StatusUnauthorized, storage.ErrJoinTokenInvalid)
 		return
 	case errors.Is(err, errJoinTokenIDRefused):
-		s.audit(r.Context(), storage.AuditEvent{Kind: "attest.join_token", Decision: "deny",
-			Payload: mustJSON(map[string]string{"id": tokenID, "error": refused})})
+		s.auditLimited(r.Context(), "attest.join_token\x00refused", storage.AuditEvent{Kind: "attest.join_token", Decision: "deny"},
+			map[string]any{"id": tokenID, "error": refused})
 		writeErr(w, http.StatusForbidden, errors.New(refused))
 		return
 	case errors.Is(err, storage.ErrNotLeader):

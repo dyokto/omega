@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -136,6 +137,7 @@ func TestJoinTokenCreateRejectsBadRequests(t *testing.T) {
 		{"other trust domain", api.CreateJoinTokenRequest{SPIFFEID: "spiffe://other.example/nodes/n1"}},
 		{"negative ttl", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: -1}},
 		{"ttl over the cap", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: int(api.MaxJoinTokenTTL/time.Second) + 1}},
+		{"ttl that overflows a duration", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: math.MaxInt64/int(time.Second) + 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if code, body := call(t, srv.Client(), "POST", srv.URL+"/v1/join-tokens", tc.req); code != http.StatusBadRequest {
@@ -298,7 +300,7 @@ func TestJoinTokenRedeemRechecksTheIdentity(t *testing.T) {
 	}
 }
 
-func TestJoinTokenUnverifiedRowIsAlwaysAudited(t *testing.T) {
+func TestJoinTokenUnverifiedRowAuditIsLimited(t *testing.T) {
 	srv, _, store := newJoinTokenServer(t)
 	tok := createJoinToken(t, srv.Client(), srv.URL, api.CreateJoinTokenRequest{SPIFFEID: joinNode})
 	kr, err := storage.NewAuditKeyring("k1", map[string][]byte{"k1": make([]byte, 32)})
@@ -306,14 +308,15 @@ func TestJoinTokenUnverifiedRowIsAlwaysAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The row was written without a key; under a keyring it does not
-	// verify. Each attempt is recorded, not rate-limited.
+	// verify. The first refusal is recorded; a replay of the same row
+	// inside the window is limited like any other refusal.
 	store.UseAuditKeyring(kr)
 	for range 2 {
 		if code, _ := call(t, srv.Client(), "POST", srv.URL+"/v1/attest/join-token", api.JoinTokenAttestRequest{Token: tok.Token, CSR: newCSRPEM(t)}); code != http.StatusUnauthorized {
 			t.Fatalf("unverified row: %d", code)
 		}
 	}
-	if got := auditDecisions(t, store, "attest.join_token"); len(got) != 2 {
+	if got := auditDecisions(t, store, "attest.join_token"); len(got) != 1 {
 		t.Fatalf("audit: %v", got)
 	}
 }
