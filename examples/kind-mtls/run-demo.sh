@@ -133,6 +133,9 @@ kubectl rollout status statefulset/omega-server --timeout=180s >/dev/null
 	fail "readiness probe is not a TCP check"
 port_forward
 want "GET /healthz without a certificate" "$(code "$SU/healthz")" tls
+# kubectl port-forward exits when the pod side resets a connection, which
+# a refused handshake does, so start it again.
+port_forward
 want "GET /healthz as the admin" "$(code "${admin[@]}" "$SU/healthz")" 200
 want "GET /v1/domains/payments as the admin" "$(code "${admin[@]}" "$SU/v1/domains/payments")" 200
 

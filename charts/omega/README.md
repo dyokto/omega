@@ -126,7 +126,7 @@ With `server.tls.certManager.enabled` and an `issuerRef` instead of `secretName`
 
 The probes call `/healthz` over HTTPS. When `server.tls.clientCA` is set without `server.clientCertOptional`, every handshake needs a client certificate, which a kubelet probe cannot present, so the probes check the TCP port instead.
 
-The chart refuses combinations that cannot start or cannot work: TLS without exactly one certificate source, a client CA without TLS, `requireAuth` without a client CA, `clientCertOptional` without `requireAuth`, the agent with an `http://` `agent.serverURL` or without `agent.localPDP` (the only way the chart gives the agent the server's CA), and `agent.k8sWorkloadAttestor` with `requireAuth`. [`examples/kind-mtls`](../../examples/kind-mtls/) runs all three setups in kind.
+The chart refuses combinations that cannot start or cannot work: TLS without exactly one certificate source, a client CA without TLS, `requireAuth` without a client CA, `clientCertOptional` without `requireAuth`, the agent with an `http://` `agent.serverURL` or without `agent.localPDP` (the only way the chart gives the agent the server's CA), and `agent.k8sWorkloadAttestor` with `requireAuth`. With a client CA set, the agent's certificate in `agent.localPDP.tlsSecret` must chain to that CA, or the server refuses its handshake. [`examples/kind-mtls`](../../examples/kind-mtls/) runs all three setups in kind.
 
 ## Known limitations
 

@@ -12,8 +12,8 @@ spec:
   secretName: {{ include "omega.serverTLSSecretName" $ }}
   issuerRef:
     name: {{ .issuerRef.name }}
-    kind: {{ .issuerRef.kind }}
-    group: {{ .issuerRef.group }}
+    kind: {{ .issuerRef.kind | default "Issuer" }}
+    group: {{ .issuerRef.group | default "cert-manager.io" }}
   dnsNames:
     {{- if .dnsNames }}
     {{- toYaml .dnsNames | nindent 4 }}
