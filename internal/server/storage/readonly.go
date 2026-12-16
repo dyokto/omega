@@ -14,9 +14,11 @@ import (
 // inspect a server's store (`omega audit verify --db`). Unlike Open it
 // applies no schema or migration, so it neither changes a database kept
 // as evidence nor creates an empty one when the path is wrong. SQLite
-// connections refuse writes (query_only); Postgres sessions start with
-// default_transaction_read_only, which a role that can only read backs
-// up. It takes no part in leader election.
+// connections refuse writes (query_only). Postgres sessions start with
+// default_transaction_read_only, which stops statements run outside a
+// transaction; lib/pq begins every BeginTx as READ WRITE, so only a
+// role that can only read stops everything. The store's verify and
+// list paths only read. It takes no part in leader election.
 func OpenReadOnly(spec string) (*Store, error) {
 	if isPostgresDSN(spec) {
 		u, err := url.Parse(spec)
