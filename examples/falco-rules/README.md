@@ -44,6 +44,7 @@ Every path, image and program the rules use is a list or macro at the top of the
 - Paths are compared as the process sees them. A pod that mounts the socket directory or the data volume at another path, or a host process that reads the volume under `/var/lib/kubelet`, does not match. Stop the first with admission policy ([docs/admission.md](../../docs/admission.md)) and list the second's paths if you need them.
 - With a non-disk `--ca-backend` the X.509 CA key is not on the node (threat model I1), so no rule here can see it used. The credential Omega reaches the upstream CA with is as sensitive; add its file to `omega_key_dirs` if it is a `.key` file, or write a rule for its path.
 - The rules trust a process by its executable path (`omega_binaries`). A program run from `/usr/local/bin/omega`, or anything that can replace that file, is not reported. Keep the path read-only to everything but your package manager or image.
+- The shell-tool rule matches the process name, which a process can choose: a renamed `socat` is not reported. Matching the executable path instead would miss the same tools installed under other names (the `alpine/socat` image runs `/usr/bin/socat1`), so treat it as a tripwire for hands-on use, not a control.
 - Patterns in Omega's own decisions (a burst of denials, an identity that has never asked before) are in the audit log, not in system calls. Forward the audit log to a SIEM ([docs/observability.md](../../docs/observability.md)) and alert there.
 
 ## Run
