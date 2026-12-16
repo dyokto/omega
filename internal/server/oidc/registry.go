@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -241,6 +243,11 @@ const (
 	// discoveryMaxAge bounds how long a discovery document is used
 	// before it is fetched again. OIDC Discovery 1.0 sets no lifetime.
 	discoveryMaxAge = 24 * time.Hour
+	// discoveryStaleLimit bounds how long the last good document
+	// stands in while discovery fails. Past it, validation fails
+	// closed until the IdP answers again, so a jwks_uri the IdP moved
+	// away from (a revoked key, say) is not trusted indefinitely.
+	discoveryStaleLimit = 7 * 24 * time.Hour
 	// maxMetadataBytes caps a discovery document or JWKS body.
 	maxMetadataBytes = 1 << 20
 )
@@ -278,6 +285,8 @@ func (c *idpClient) ensureDiscovery(ctx context.Context, force bool) error {
 		}
 		if have {
 			// Keep validating against the last good document.
+			slog.Warn("oidc: discovery refetch failed; using the last good document",
+				"idp", c.cfg.Name, "discovered_at", c.discoveredAt, "err", err)
 			return nil
 		}
 		return err
@@ -299,8 +308,8 @@ func (c *idpClient) cachedDiscovery(force bool) (have, done bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	have = c.jwksURI != ""
 	age := now.Sub(c.discoveredAt)
+	have = c.jwksURI != "" && age < discoveryStaleLimit
 	switch {
 	case have && age < discoveryMaxAge && (!force || age < jwksRefreshCooldown):
 		return have, true, nil
@@ -314,8 +323,8 @@ func (c *idpClient) cachedDiscovery(force bool) (have, done bool, err error) {
 }
 
 func (c *idpClient) fetchDiscovery(ctx context.Context) (string, error) {
-	url := strings.TrimRight(c.cfg.Issuer, "/") + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	endpoint := strings.TrimRight(c.cfg.Issuer, "/") + "/.well-known/openid-configuration"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", fmt.Errorf("oidc: idp %q: build discovery request: %w", c.cfg.Name, err)
 	}
@@ -340,10 +349,16 @@ func (c *idpClient) fetchDiscovery(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("oidc: idp %q: discovery has no jwks_uri", c.cfg.Name)
 	}
 	// An https issuer must not hand out its keys over plain HTTP.
-	if strings.HasPrefix(c.cfg.Issuer, "https://") && !strings.HasPrefix(doc.JWKSURI, "https://") {
+	if isHTTPS(c.cfg.Issuer) && !isHTTPS(doc.JWKSURI) {
 		return "", fmt.Errorf("oidc: idp %q: discovery jwks_uri %q is not https", c.cfg.Name, doc.JWKSURI)
 	}
 	return doc.JWKSURI, nil
+}
+
+// isHTTPS compares the scheme case-insensitively (RFC 3986 §3.1).
+func isHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https"
 }
 
 const jwksRefreshCooldown = 30 * time.Second

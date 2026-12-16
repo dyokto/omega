@@ -21,3 +21,6 @@ func SetHTTPClientForTest(r *Registry, hc *http.Client) {
 		c.http = hc
 	}
 }
+
+// DiscoveryStaleLimitForTest exposes discoveryStaleLimit to the external test package.
+const DiscoveryStaleLimitForTest = discoveryStaleLimit

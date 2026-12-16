@@ -297,3 +297,35 @@ func TestFailedJWKSFetchStartsCooldown(t *testing.T) {
 		t.Fatalf("validate after the cooldown: %v", err)
 	}
 }
+
+func TestStaleDiscoveryFailsClosedPastLimit(t *testing.T) {
+	idp := newMovingIDP(t, false)
+	reg, now := idp.registry(t)
+	ctx := context.Background()
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatal(err)
+	}
+	idp.failDisc.Store(true)
+	*now = now.Add(oidc.DiscoveryStaleLimitForTest - time.Hour)
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatalf("validate within the stale limit: %v", err)
+	}
+	*now = now.Add(2 * time.Hour)
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err == nil {
+		t.Fatal("validate succeeded on a document older than the stale limit")
+	}
+	idp.failDisc.Store(false)
+	*now = now.Add(time.Minute)
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatalf("validate once discovery answers again: %v", err)
+	}
+}
+
+func TestHTTPSSchemeIsCaseInsensitive(t *testing.T) {
+	idp := newMovingIDP(t, true)
+	idp.jwksURI = "HTTPS://" + strings.TrimPrefix(idp.issuer, "https://") + "/jwks-a.json"
+	reg, _ := idp.registry(t)
+	if _, err := reg.Validate(context.Background(), "corp", idp.token(t, "a")); err != nil {
+		t.Fatalf("an HTTPS:// jwks_uri was refused: %v", err)
+	}
+}
