@@ -486,12 +486,19 @@ func (s *Server) checkIDJAGClaims(c *oidc.Claims, client spiffeid.ID) *oauthErro
 // draft requires. Either way the issued token's audience comes from
 // the IdP or the operator, never from the client alone.
 func grantedResources(raw map[string]any, defaults, requested []string) (granted []string, fromDefault bool, oerr *oauthError) {
-	granted = audienceValues(raw["resource"])
-	if len(granted) == 0 {
-		if len(defaults) == 0 {
-			return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_grant", "the assertion grants no resource")
+	claim, present := raw["resource"]
+	switch {
+	case present:
+		// A claim the IdP sent decides alone, so one that names no usable
+		// resource is refused rather than widened to the defaults.
+		var ok bool
+		if granted, ok = resourceClaim(claim); !ok {
+			return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_grant", "the assertion's resource claim is not a resource or a list of them")
 		}
-		granted, fromDefault = defaults, true
+	case len(defaults) == 0:
+		return nil, false, newOAuthErr(http.StatusBadRequest, "invalid_grant", "the assertion grants no resource")
+	default:
+		granted, fromDefault = slices.Clone(defaults), true
 	}
 	for _, res := range requested {
 		if !slices.Contains(granted, res) {
@@ -516,6 +523,27 @@ func grantedScope(raw map[string]any, requested string) (string, *oauthError) {
 		}
 	}
 	return strings.Join(strings.Fields(requested), " "), nil
+}
+
+// resourceClaim reads the ID-JAG `resource` claim: a non-empty string
+// or a non-empty array of them (draft -06 §3.1). Anything else, an
+// empty string or array included, is not ok.
+func resourceClaim(v any) ([]string, bool) {
+	switch t := v.(type) {
+	case string:
+		return []string{t}, t != ""
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok || s == "" {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, len(out) > 0
+	}
+	return nil, false
 }
 
 // audienceValues normalises a string-or-array claim.

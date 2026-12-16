@@ -793,6 +793,24 @@ func TestIDJAGGrantDefaultResource(t *testing.T) {
 		}
 	})
 
+	for name, bad := range map[string]any{
+		"empty string":      "",
+		"empty array":       []any{},
+		"number":            7,
+		"array with number": []any{tool, 1},
+		"array with empty":  []any{""},
+		"object":            map[string]any{"uri": tool},
+	} {
+		t.Run("malformed claim is refused: "+name, func(t *testing.T) {
+			claims := env.idp.validClaims()
+			claims["resource"] = bad
+			resp, body := postToken(t, env.srv.URL, env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims)))
+			if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_grant" {
+				t.Fatalf("got %d %v, want 400 invalid_grant", resp.StatusCode, body)
+			}
+		})
+	}
+
 	t.Run("a resource claim overrides the defaults", func(t *testing.T) {
 		claims := env.idp.validClaims()
 		claims["resource"] = "https://mcp.example.com/jira"

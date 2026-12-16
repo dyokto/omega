@@ -13,7 +13,7 @@ Keycloak's ID-JAG issuer ([keycloak/keycloak#49998](https://github.com/keycloak/
 ## Decision
 
 1. `--id-jag-idp` takes an optional, repeatable `resource=<uri>` key: the resources an ID-JAG from that IdP grants when it has no `resource` claim. Each value must be an absolute URI without a fragment (RFC 8707 §2).
-2. When the claim is present, it alone decides, and the `resource=` list is ignored.
+2. When the claim is present, it alone decides, and the `resource=` list is ignored. A present claim that is not a non-empty string or a non-empty array of them is refused with `invalid_grant`, not replaced by the list.
 3. The client's `resource` parameter may only narrow what is granted, from the claim or from the list, as before.
 4. With neither the claim nor a list, the grant is refused with `invalid_grant`, which the draft requires, instead of `invalid_target`.
 5. The audit row records `resource_from: idp_default` when the list was used.
