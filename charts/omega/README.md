@@ -23,6 +23,7 @@ See [`values.yaml`](values.yaml) for the full schema. Notable knobs:
 | `server.trustDomain`                      | `omega.local`           | SPIFFE trust domain                                                                                                   |
 | `server.policyDir`                        | `""`                    | Mount Cedar policies into this path                                                                                   |
 | `server.domainRootAdmins`                 | `[]`                    | `--domain-root-admin` SPIFFE IDs                                                                                      |
+| `server.joinTokenIdPrefixes` | `[]` | `--join-token-id-prefix` values, each ending in `/`, that join tokens may name an identity under; required for join tokens under `--require-auth` ([docs/join-token.md](../../docs/join-token.md)) |
 | `server.decisionRecorders`                | `[]`                    | Node agents that may read the policy bundle and record local decisions                                                |
 | `server.scimProviders`                    | `[]`                    | SCIM providers: `name`, `domain`, `tokenSecret` (Secret with a `token` key), optional `template`                      |
 | `server.uiProxy.proxies` | `[]` | `--ui-proxy` SPIFFE IDs of a web UI that acts for the person signed in to it ([ADR 0023](../../docs/adr/0023-ui-proxy-acts-for-signed-in-people.md)); also needs `--require-auth` and `--oidc-idp` in `server.extraArgs` |

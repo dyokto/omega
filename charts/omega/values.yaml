@@ -21,6 +21,11 @@ server:
   # it here: whoever may create OmegaDomain objects acts with the
   # operator's domain authority, and spec.admins can name anyone.
   domainRootAdmins: []
+  # SPIFFE ID prefixes, each ending in "/", that join tokens may give an
+  # identity under (--join-token-id-prefix), e.g.
+  # spiffe://omega.local/nodes/. Under --require-auth join tokens are
+  # refused until one is set. See docs/join-token.md.
+  joinTokenIdPrefixes: []
   # SPIFFE IDs, or prefixes ending in "/", of the node agents running a
   # local PDP (--decision-recorder): only they may read the policy bundle
   # and record local decisions. Needs --require-auth.
