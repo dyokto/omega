@@ -36,7 +36,7 @@ omega audit verify --db /var/lib/omega/omega.db --audit-hmac-key-file /etc/omega
 omega audit verify --db 'postgres://omega_ro@db/omega?sslmode=verify-full'
 ```
 
-`--db` opens the database without applying the schema and, on SQLite, with writes refused, so a database kept as evidence is not changed and a mistyped path is an error rather than a new empty database. For Postgres, use a role that can only read `audit_log` and `audit_meta`. Without `--audit-hmac-key-file`, a keyed chain cannot be checked and the command exits `2` at the first keyed row.
+`--db` opens the database without applying the schema and, on SQLite, with writes refused, so a mistyped path is an error rather than a new empty database. SQLite can still create or checkpoint the `-wal` and `-shm` files of a database in WAL mode, so run it on a copy of a database kept as evidence. For Postgres, use a role that can only read `audit_log` and `audit_meta`. Without `--audit-hmac-key-file`, a keyed chain cannot be checked and the command exits `2` at the first keyed row.
 
 The result is printed as JSON. When the chain is broken it also prints the row at `first_bad_seq` and the row before it, under `rows`.
 

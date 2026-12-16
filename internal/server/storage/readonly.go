@@ -12,9 +12,10 @@ import (
 
 // OpenReadOnly opens an existing database to read it, for tools that
 // inspect a server's store (`omega audit verify --db`). Unlike Open it
-// applies no schema or migration, so it neither changes a database kept
-// as evidence nor creates an empty one when the path is wrong. SQLite
-// connections refuse writes (query_only). Postgres sessions start with
+// applies no schema or migration and does not create an empty database
+// when the path is wrong. SQLite connections refuse writes (query_only),
+// but SQLite may still create, checkpoint or remove the -wal and -shm
+// files of a WAL database, so evidence is inspected on a copy. Postgres sessions start with
 // default_transaction_read_only, which stops statements run outside a
 // transaction; lib/pq begins every BeginTx as READ WRITE, so only a
 // role that can only read stops everything. The store's verify and
