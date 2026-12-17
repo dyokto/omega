@@ -20,7 +20,7 @@
 - People: OIDC IdP federation and SCIM 2.0 provisioning. Agents: RFC 8693 token exchange and the ID-JAG grant.
 - Storage: SQLite (`<data-dir>/omega.db`) by default; Postgres backend behind `--db postgres://...`.
 - Optional HA: Postgres advisory-lock leader election (`--ha-leader-key`).
-- Audit log with tamper-evident hash chain and webhook / OTLP forwarding.
+- Audit log with tamper-evident hash chain and webhook / OTLP forwarding, verified with `omega audit verify`.
 - SPIFFE federation via the `--federate-with` flag.
 - Kubernetes: Helm chart, `OmegaDomain` CRD, cert-manager issuer.
 - `examples/hello-svid/` demo (server + client), wired up by `make demo`.

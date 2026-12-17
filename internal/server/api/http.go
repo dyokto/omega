@@ -1567,20 +1567,43 @@ func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {
 		anchor = &storage.AuditAnchor{HeadHash: head, Count: count}
 	}
 
-	res, err := s.store.VerifyAudit(r.Context(), anchor)
+	// ?from_seq=<n>&from_hash=<hash> starts the walk after a row the
+	// caller trusts, such as the row a recorded break was reported at.
+	var from *storage.AuditCheckpoint
+	fromHash := r.URL.Query().Get("from_hash")
+	fromStr := r.URL.Query().Get("from_seq")
+	if (fromHash != "") != (fromStr != "") {
+		writeErr(w, http.StatusBadRequest, errors.New("from_seq and from_hash must be provided together"))
+		return
+	}
+	if fromHash != "" {
+		seq, err := strconv.ParseInt(fromStr, 10, 64)
+		if err != nil || seq < 1 {
+			writeErr(w, http.StatusBadRequest, errors.New("from_seq must be a positive integer"))
+			return
+		}
+		from = &storage.AuditCheckpoint{Seq: seq, Hash: fromHash}
+	}
+
+	res, err := s.store.VerifyAuditFrom(r.Context(), from, anchor)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	// Response shape is extended, not broken: `valid` and `first_bad_seq`
-	// keep their meaning; `truncated`, `count`, and `head_hash` are added.
-	writeJSON(w, http.StatusOK, map[string]any{
+	// keep their meaning; `truncated`, `count`, `head_hash` and `reason`
+	// are added.
+	out := map[string]any{
 		"valid":         res.Valid,
 		"first_bad_seq": res.FirstBadSeq,
 		"truncated":     res.Truncated,
 		"count":         res.Count,
 		"head_hash":     res.HeadHash,
-	})
+	}
+	if res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) getBundle(w http.ResponseWriter, _ *http.Request) {
