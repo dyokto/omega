@@ -1,0 +1,154 @@
+# Falco rules for Omega: flag processes other than omega that touch the
+# agent's Workload API socket, the control plane's signing keys, or its
+# database, and anything but omega running in an Omega container.
+#
+# Paths are the Helm chart's defaults, as the process sees them in its
+# own mount namespace (charts/omega/values.yaml: server.dataDir
+# /var/lib/omega, agent.socketPath /run/omega/agent.sock). Change the
+# lists below, or override them from a local rules file, when you run
+# Omega with other paths. Load this file after falco_rules.yaml or on its
+# own; it defines everything it uses.
+
+- required_engine_version: 0.57.0
+
+- required_plugin_versions:
+    - name: container
+      version: 0.4.0
+
+# The omega binary in the release image (Dockerfile). Add the path you
+# install it to on hosts.
+- list: omega_binaries
+  items: [/usr/local/bin/omega]
+
+# Releases up to v0.15.2 were published under ghcr.io/kanywst/omega.
+- list: omega_images
+  items: [ghcr.io/dyokto/omega, ghcr.io/kanywst/omega]
+
+# agent.hostSocketPath, the directory of the agent's --socket, and the
+# binary's default --socket itself.
+- list: omega_socket_dirs
+  items: [/run/omega, /var/run/omega, /tmp/omega-agent.sock]
+
+# File names a workload dials for the Workload API: the chart's socket
+# and the binary's default --socket (/tmp/omega-agent.sock).
+- macro: omega_workload_api_socket
+  condition: (fd.name endswith /agent.sock or fd.name endswith /omega-agent.sock)
+
+# Directories that hold private keys: the disk CA under --data-dir (ca.key,
+# ca.next.key, which also sign JWT-SVIDs), the chart's policy bundle
+# signing key, the agent's client key for the local PDP, and the server's
+# TLS key (server.tls).
+- list: omega_key_dirs
+  items: [/var/lib/omega/ca, /etc/omega/bundle-signing, /etc/omega/agent-tls, /etc/omega/tls]
+
+# Directories that hold the SQLite database (policies, domains, the audit
+# chain) and the local PDP's decision spool.
+- list: omega_state_dirs
+  items: [/var/lib/omega, /var/lib/omega-agent]
+
+# The same files by path, for unlink and rename, which name a path rather
+# than an open file.
+- list: omega_state_files
+  items: [/var/lib/omega/omega.db, /var/lib/omega/omega.db-wal, /var/lib/omega/omega.db-shm, /var/lib/omega/omega.db-journal, /var/lib/omega-agent/decisions.spool]
+
+# Programs that may read Omega's keys or write its state besides omega
+# itself, e.g. a backup agent. Empty by default.
+- list: omega_trusted_binaries
+  items: []
+
+# Programs that talk to a Unix socket by hand. A workload links a SPIFFE
+# library and dials the socket itself; one of these on it usually means
+# someone in a shell is pulling another workload's SVID.
+- list: omega_socket_tools
+  items: [sh, bash, ash, dash, zsh, busybox, socat, nc, ncat, netcat, curl, grpcurl, python, python3, perl]
+
+- macro: omega_process
+  condition: (proc.exepath in (omega_binaries) or proc.exepath in (omega_trusted_binaries))
+
+- macro: omega_open
+  condition: (evt.type in (open, openat, openat2) and fd.typechar='f' and fd.num>=0)
+
+- macro: omega_spawned_process
+  condition: (evt.type in (execve, execveat))
+
+- rule: Omega Workload API socket replaced
+  desc: >
+    A process other than omega removed, renamed or linked a file in the agent's socket directory. Whoever can
+    replace agent.sock answers Workload API calls in the agent's place and hands workloads a trust bundle of
+    their choosing. The agent itself removes a stale socket before it binds, so omega is excepted.
+  condition: >
+    evt.type in (unlink, unlinkat, rename, renameat, renameat2, link, linkat, symlink, symlinkat)
+    and (fs.path.name pmatch (omega_socket_dirs)
+         or fs.path.source pmatch (omega_socket_dirs)
+         or fs.path.target pmatch (omega_socket_dirs))
+    and not omega_process
+  output: A process other than omega changed the Omega agent's socket directory | path=%fs.path.name source=%fs.path.source target=%fs.path.target evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  priority: CRITICAL
+  tags: [omega, host, container, filesystem, mitre_credential_access, T1557]
+
+- rule: Omega Workload API socket used from a shell tool
+  desc: >
+    A shell, socat, curl or a scripting interpreter connected to the Omega Workload API socket. The agent
+    attests the caller by UID or by pod, so any process in the workload's container receives the workload's
+    SVID and key; a hand-made request usually means someone is collecting them.
+  condition: >
+    evt.type = connect
+    and fd.typechar = u
+    and omega_workload_api_socket
+    and (proc.name in (omega_socket_tools) or proc.name startswith python)
+  output: A shell tool connected to the Omega Workload API socket | connection=%fd.name evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  priority: WARNING
+  tags: [omega, container, network, mitre_credential_access, T1528]
+
+- rule: Omega private key opened by another process
+  desc: >
+    A process other than omega opened a private key Omega signs with: the disk CA (which signs every X.509-SVID
+    and JWT-SVID), the policy bundle signing key or the agent's client key. Reading one hands out the trust
+    domain; writing one, or renaming or linking a file into its place, plants a CA; removing one stops issuance.
+    Threat model I1.
+  condition: >
+    ((omega_open
+      and fd.name pmatch (omega_key_dirs)
+      and fd.filename endswith .key)
+     or (evt.type in (rename, renameat, renameat2, link, linkat, symlink, symlinkat)
+         and fs.path.target pmatch (omega_key_dirs)
+         and fs.path.target endswith .key)
+     or (evt.type in (unlink, unlinkat)
+         and fs.path.name pmatch (omega_key_dirs)
+         and fs.path.name endswith .key))
+    and not omega_process
+  output: A process other than omega opened an Omega private key | file=%fd.name path=%fs.path.name target=%fs.path.target flags=%evt.arg.flags evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  priority: CRITICAL
+  tags: [omega, host, container, filesystem, mitre_credential_access, T1552.004]
+
+- rule: Omega state written by another process
+  desc: >
+    A process other than omega opened Omega's SQLite database or the local PDP's decision spool for writing,
+    or removed or renamed over one of them.
+    The database holds the policies, the domain tree and the audit chain. The chain shows an edit only when it
+    is verified; this rule reports the write when it happens. Threat model T1, T2, T4.
+  condition: >
+    ((omega_open
+      and evt.is_open_write = true
+      and fd.name pmatch (omega_state_dirs)
+      and (fd.filename startswith omega.db or fd.filename = decisions.spool))
+     or (evt.type in (unlink, unlinkat, rename, renameat, renameat2)
+         and (fs.path.name pmatch (omega_state_files)
+              or fs.path.source pmatch (omega_state_files)
+              or fs.path.target pmatch (omega_state_files))))
+    and not omega_process
+  output: A process other than omega wrote Omega's state | file=%fd.name path=%fs.path.name source=%fs.path.source target=%fs.path.target flags=%evt.arg.flags evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  priority: ERROR
+  tags: [omega, host, container, filesystem, mitre_defense_evasion, T1070]
+
+- rule: Unexpected process in an Omega container
+  desc: >
+    A program other than omega started in a container from the Omega image. The image is distroless and holds
+    only the omega binary, so any other program was copied in or mounted.
+  condition: >
+    omega_spawned_process
+    and container.image.repository in (omega_images)
+    and not proc.exepath in (omega_binaries)
+  output: A program other than omega started in an Omega container | image=%container.image.repository evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty
+  priority: ERROR
+  tags: [omega, container, process, mitre_execution, T1059]

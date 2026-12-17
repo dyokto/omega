@@ -1,4 +1,5 @@
 {{- if .Values.server.enabled }}
+{{- include "omega.validateTLS" . }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -126,6 +127,19 @@ spec:
             - --ca-aws-pca-bundle={{ $pca.bundle }}
             {{- end }}
             {{- end }}
+            {{- if .Values.server.tls.enabled }}
+            - --tls-cert=/etc/omega/tls/tls.crt
+            - --tls-key=/etc/omega/tls/tls.key
+            {{- end }}
+            {{- with .Values.server.tls.clientCA.secretName }}
+            - --client-ca=/etc/omega/client-ca/{{ $.Values.server.tls.clientCA.key }}
+            {{- end }}
+            {{- if .Values.server.requireAuth }}
+            - --require-auth
+            {{- end }}
+            {{- if .Values.server.clientCertOptional }}
+            - --client-cert-optional
+            {{- end }}
             {{- range .Values.server.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -143,16 +157,35 @@ spec:
             - name: http
               containerPort: {{ .Values.server.service.port }}
               protocol: TCP
+          {{- /* A kubelet probe sends no client certificate: when the
+               handshake demands one, only a TCP check can pass. */}}
+          {{- $tcpProbe := and .Values.server.tls.clientCA.secretName (not .Values.server.clientCertOptional) }}
           livenessProbe:
+            {{- if $tcpProbe }}
+            tcpSocket:
+              port: http
+            {{- else }}
             httpGet:
               path: /healthz
               port: http
+              {{- if .Values.server.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
+            {{- end }}
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
+            {{- if $tcpProbe }}
+            tcpSocket:
+              port: http
+            {{- else }}
             httpGet:
               path: /healthz
               port: http
+              {{- if .Values.server.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
+            {{- end }}
             initialDelaySeconds: 1
             periodSeconds: 5
           resources:
@@ -185,13 +218,25 @@ spec:
               mountPath: /etc/omega/azure-keyvault
               readOnly: true
             {{- end }}
+            {{- if .Values.server.tls.enabled }}
+            - name: tls
+              mountPath: /etc/omega/tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.server.tls.clientCA.secretName }}
+            - name: client-ca
+              mountPath: /etc/omega/client-ca
+              readOnly: true
+            {{- end }}
       {{- $hasPolicy := and .Values.policy.inline (gt (len .Values.policy.inline) 0) .Values.server.policyDir -}}
       {{- $hasEmpty := not .Values.server.persistence.enabled -}}
       {{- $hasSCIM := gt (len .Values.server.scimProviders) 0 -}}
       {{- $hasSigning := .Values.server.policyBundleSigningKeySecret -}}
       {{- $hasGCPCAS := and (eq .Values.server.ca.backend "gcp-cas") .Values.server.ca.gcpCas.credentialsSecret -}}
       {{- $hasAzureCA := and (eq .Values.server.ca.backend "azure-keyvault") .Values.server.ca.azureKeyVault.caCertSecret -}}
-      {{- if or $hasPolicy $hasEmpty $hasSCIM $hasSigning $hasGCPCAS $hasAzureCA }}
+      {{- $hasTLS := .Values.server.tls.enabled -}}
+      {{- $hasClientCA := .Values.server.tls.clientCA.secretName -}}
+      {{- if or $hasPolicy $hasEmpty $hasSCIM $hasSigning $hasGCPCAS $hasAzureCA $hasTLS $hasClientCA }}
       volumes:
         {{- if $hasPolicy }}
         - name: policy
@@ -233,6 +278,24 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- end }}
+        {{- if $hasTLS }}
+        - name: tls
+          secret:
+            secretName: {{ include "omega.serverTLSSecretName" . }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        {{- if $hasClientCA }}
+        - name: client-ca
+          secret:
+            secretName: {{ .Values.server.tls.clientCA.secretName }}
+            items:
+              - key: {{ .Values.server.tls.clientCA.key }}
+                path: {{ .Values.server.tls.clientCA.key }}
         {{- end }}
       {{- end }}
   {{- if .Values.server.persistence.enabled }}

@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, join-token, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission]
+        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, join-token, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission, falco-rules]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -124,6 +124,32 @@ jobs:
           helm template omega charts/omega > /dev/null
           helm template omega charts/omega --set agent.k8sWorkloadAttestor.enabled=true > /dev/null
           helm template omega charts/omega --set 'server.uiProxy.proxies[0]=spiffe://omega.local/platform/ui' | grep -q -- '--ui-proxy=spiffe://omega.local/platform/ui'
+      - name: helm template (TLS and client certificates)
+        run: |
+          tls=(--set agent.enabled=false --set server.tls.enabled=true --set server.tls.secretName=srv)
+          out="$(helm template omega charts/omega "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.requireAuth=true --set server.clientCertOptional=true)"
+          for want in -- --tls-cert=/etc/omega/tls/tls.crt --client-ca=/etc/omega/client-ca/ca.crt --require-auth --client-cert-optional 'scheme: HTTPS'; do
+            grep -qF -- "$want" <<<"$out" || { echo "::error::missing: $want"; exit 1; }
+          done
+          grep -qF 'tcpSocket:' <<<"$(helm template omega charts/omega "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.requireAuth=true)"
+          grep -qF 'kind: Certificate' <<<"$(helm template omega charts/omega --set agent.enabled=false --set server.tls.enabled=true \
+            --set server.tls.certManager.enabled=true --set server.tls.certManager.issuerRef.name=ca)"
+          # An agent-only install does not check server.tls.
+          helm template omega charts/omega --set server.enabled=false --set server.tls.enabled=true > /dev/null
+          # Settings the chart must refuse.
+          refuse() {
+            if helm template omega charts/omega "$@" >/dev/null 2>&1; then
+              echo "::error::rendered, should have failed: $*"
+              exit 1
+            fi
+          }
+          refuse --set agent.enabled=false --set server.tls.enabled=true
+          refuse --set agent.enabled=false --set server.tls.clientCA.secretName=cca
+          refuse --set agent.enabled=false --set server.requireAuth=true
+          refuse "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.clientCertOptional=true
+          refuse --set server.tls.enabled=true --set server.tls.secretName=srv
+          refuse "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.requireAuth=true \
+            --set agent.enabled=true --set agent.k8sWorkloadAttestor.enabled=true
 
   kind-csi:
     runs-on: ubuntu-latest
@@ -136,6 +162,18 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       - name: chart + SPIFFE CSI driver, a pod fetches its SVID over csi.spiffe.io
         run: make -C examples/kind-csi demo
+
+  kind-mtls:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Installs kind; the demo creates and deletes its own cluster.
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+      - name: chart with HTTPS, --require-auth and a client CA; requests with and without a client certificate
+        run: make -C examples/kind-mtls demo
 
   kind-operator:
     runs-on: ubuntu-latest

@@ -1,0 +1,39 @@
+{{- if and .Values.server.enabled .Values.server.tls.enabled .Values.server.tls.certManager.enabled }}
+{{- $name := include "omega.serverName" . }}
+{{- with .Values.server.tls.certManager }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+  labels:
+{{ include "omega.commonLabels" $ | indent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  secretName: {{ include "omega.serverTLSSecretName" $ }}
+  issuerRef:
+    name: {{ .issuerRef.name }}
+    kind: {{ .issuerRef.kind | default "Issuer" }}
+    group: {{ .issuerRef.group | default "cert-manager.io" }}
+  dnsNames:
+    {{- if .dnsNames }}
+    {{- toYaml .dnsNames | nindent 4 }}
+    {{- else }}
+    - {{ $name }}
+    - {{ $name }}.{{ $.Release.Namespace }}
+    - {{ $name }}.{{ $.Release.Namespace }}.svc
+    - {{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+    {{- end }}
+  usages:
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  {{- with .duration }}
+  duration: {{ . }}
+  {{- end }}
+  {{- with .renewBefore }}
+  renewBefore: {{ . }}
+  {{- end }}
+{{- end }}
+{{- end }}

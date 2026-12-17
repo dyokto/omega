@@ -28,6 +28,12 @@ See [`values.yaml`](values.yaml) for the full schema. Notable knobs:
 | `server.scimProviders`                    | `[]`                    | SCIM providers: `name`, `domain`, `tokenSecret` (Secret with a `token` key), optional `template`                      |
 | `server.uiProxy.proxies` | `[]` | `--ui-proxy` SPIFFE IDs of a web UI that acts for the person signed in to it ([ADR 0023](../../docs/adr/0023-ui-proxy-acts-for-signed-in-people.md)); also needs `--require-auth` and `--oidc-idp` in `server.extraArgs` |
 | `server.uiProxy.audience` / `.maxTokenTTL` | `""` | `--ui-proxy-audience` and `--ui-proxy-max-token-ttl`; unset keeps `omega-ui` and `1h` |
+| `server.tls.enabled` | `false` | HTTPS on the server (`--tls-cert`, `--tls-key`); the probes switch to HTTPS. See [TLS and client certificates](#tls-and-client-certificates) |
+| `server.tls.secretName` | `""` | `kubernetes.io/tls` Secret with the serving certificate; or set `server.tls.certManager` |
+| `server.tls.certManager.enabled` / `.issuerRef` / `.dnsNames` / `.duration` / `.renewBefore` | `false` | Create a cert-manager `Certificate` (Secret `<fullname>-server-tls`, the server StatefulSet name plus `-tls`); `dnsNames` defaults to the server Service's names |
+| `server.tls.clientCA.secretName` / `.key` | `""` / `ca.crt` | `--client-ca`: CA bundle client certificates must chain to |
+| `server.requireAuth` | `false` | `--require-auth`: writes, issuance and the PDP need a verified client certificate; needs `server.tls.clientCA` |
+| `server.clientCertOptional` | `false` | `--client-cert-optional` ([ADR 0012](../../docs/adr/0012-optional-client-certificates.md)); needs `server.requireAuth` |
 | `server.ca.backend` | `disk` | `--ca-backend`: `disk` (evaluation), `aws-pca`, `gcp-cas` or `azure-keyvault`, each configured by its block below; other backends through `server.extraArgs` |
 | `server.ca.gcpCas.pool`                   | `""`                    | CAS CA pool `projects/<p>/locations/<l>/caPools/<pool>`; required for `gcp-cas`                                       |
 | `server.ca.gcpCas.endpoint` / `.issuingCA` / `.certificateTemplate` | `""` | API endpoint override (https), a CA id that pins issuance inside the pool, and a certificate template |
@@ -103,6 +109,25 @@ curl -s http://127.0.0.1:8080/healthz
 ```
 
 Then issue an AuthZEN evaluation as shown in the post-install notes.
+
+## TLS and client certificates
+
+```bash
+kubectl create secret tls omega-server-tls --cert=server.crt --key=server.key
+kubectl create secret generic omega-client-ca --from-file=ca.crt=client-ca.crt
+helm install omega ./charts/omega \
+  --set server.tls.enabled=true --set server.tls.secretName=omega-server-tls \
+  --set server.tls.clientCA.secretName=omega-client-ca \
+  --set server.requireAuth=true --set server.clientCertOptional=true \
+  --set 'server.domainRootAdmins[0]=spiffe://example.com/platform/admin' \
+  --set agent.enabled=false
+```
+
+With `server.tls.certManager.enabled` and an `issuerRef` instead of `secretName`, the chart creates a cert-manager `Certificate` for the server Service's names. Omega reads the certificate at startup, so restart the server after cert-manager renews it.
+
+The probes call `/healthz` over HTTPS. When `server.tls.clientCA` is set without `server.clientCertOptional`, every handshake needs a client certificate, which a kubelet probe cannot present, so the probes check the TCP port instead.
+
+The chart refuses combinations that cannot start or cannot work: TLS without exactly one certificate source, a client CA without TLS, `requireAuth` without a client CA, `clientCertOptional` without `requireAuth`, the agent with an `http://` `agent.serverURL` or without `agent.localPDP` (the only way the chart gives the agent the server's CA), and `agent.k8sWorkloadAttestor` with `requireAuth`. With a client CA set, the agent's certificate in `agent.localPDP.tlsSecret` must chain to that CA, or the server refuses its handshake. [`examples/kind-mtls`](../../examples/kind-mtls/) runs all three setups in kind.
 
 ## Known limitations
 

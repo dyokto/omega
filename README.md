@@ -157,7 +157,7 @@ Workload API gRPC (SPIFFE) is served by `omega agent` over a Unix socket and spe
 
 ### Client libraries
 
-Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these endpoints. These clients for Omega's standard endpoints live out of tree:
+Any AuthZEN 1.0 client and any SPIFFE Workload API library works against these endpoints. These clients for Omega's standard endpoints live out of tree. Both are archived and not maintained:
 
 | Language | Repository | Covers |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ Section-by-section audits live at [docs/conformance-spiffe.md](docs/conformance-
 
 ## Scope
 
-Omega is the identity and authorization control plane for workloads, people and agents: issuance, AuthZEN evaluation, federation and audit. What ships today is listed in [docs/scope.md](docs/scope.md), where a new feature belongs (core, plugin or out of tree) in [docs/design-philosophy.md](docs/design-philosophy.md), and what Omega deliberately does not do, with alternatives, in [docs/non-goals.md](docs/non-goals.md). Integrations with those alternatives (Istio, Linkerd, Gateway API, Crossplane, External Secrets Operator) live in [dyokto/omega-integrations](https://github.com/dyokto/omega-integrations). Planned work is in [ROADMAP.md](ROADMAP.md), the threat model in [docs/threat-model.md](docs/threat-model.md), and the reasons behind major design choices in [docs/adr/](docs/adr/).
+Omega is the identity and authorization control plane for workloads, people and agents: issuance, AuthZEN evaluation, federation and audit. What ships today is listed in [docs/scope.md](docs/scope.md), where a new feature belongs (core, plugin or out of tree) in [docs/design-philosophy.md](docs/design-philosophy.md), and what Omega deliberately does not do, with alternatives, in [docs/non-goals.md](docs/non-goals.md). Integrations with those alternatives (Istio, Linkerd, Gateway API, Crossplane, External Secrets Operator) live in [dyokto/omega-integrations](https://github.com/dyokto/omega-integrations) (archived, not maintained). Planned work is in [ROADMAP.md](ROADMAP.md), the threat model in [docs/threat-model.md](docs/threat-model.md), and the reasons behind major design choices in [docs/adr/](docs/adr/).
 
 ## Observability
 
