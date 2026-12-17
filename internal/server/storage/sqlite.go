@@ -47,6 +47,9 @@ type Store struct {
 	keyedEpochRecorded bool
 	// oncePrunedAt paces pruning in AppendAuditOnce; guarded by auditMu.
 	oncePrunedAt time.Time
+	// policySetTestHook, when set by a test, runs around the policy
+	// read in PolicySet.
+	policySetTestHook func(stage string)
 }
 
 type Domain struct {

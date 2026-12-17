@@ -507,6 +507,9 @@ func TestStoredPolicySyncDuringWrites(t *testing.T) {
 		default:
 		}
 		if err := replica.RefreshDirectory(t.Context()); errors.Is(err, api.ErrStoredPolicySet) {
+			// Let the writer finish first: failing now would close the
+			// server under it while it is still sending requests.
+			<-done
 			t.Fatalf("a sync racing a write must not look like tampering: %v", err)
 		}
 	}

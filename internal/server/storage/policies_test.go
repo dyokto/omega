@@ -133,3 +133,43 @@ func TestPolicyAuditDigests(t *testing.T) {
 		t.Fatalf("digests %v", got)
 	}
 }
+
+// Two changes that put a policy back to its earlier text, committed
+// around the read of the policies, leave the audit digests as they were.
+// PolicySet must still see that the chain moved, and not return the text
+// read in between with the digests of the other one.
+func TestPolicySetSeesChangesThatRestoreDigests(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	const textA, textB = "permit (principal, action, resource);", "forbid (principal, action, resource);"
+	put := func(text string) {
+		t.Helper()
+		if _, _, err := s.ChangePolicy(ctx, "x", func(*storage.Policy) (*storage.Policy, storage.AuditEvent, error) {
+			payload := `{"new_digest":"` + storage.PolicyDigest(text) + `"}`
+			return &storage.Policy{Text: text}, storage.AuditEvent{Kind: "policy.update", Subject: "x", Decision: "ok", Payload: []byte(payload)}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(textA)
+	first := true
+	s.SetPolicySetHookForTest(func(stage string) {
+		if !first {
+			return
+		}
+		switch stage {
+		case "before-list":
+			put(textB)
+		case "after-list":
+			put(textA)
+			first = false
+		}
+	})
+	items, recorded, err := s.PolicySet(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Digest != recorded["x"] {
+		t.Fatalf("policies and chain from different moments: stored %s, recorded %s", items[0].Digest, recorded["x"])
+	}
+}

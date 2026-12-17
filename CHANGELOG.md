@@ -21,6 +21,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 - `--federate-with` refuses endpoint URLs that carry userinfo, as SPIFFE Federation §5.2.1.1 and §5.2.2.1 require.
 - **An ID-JAG with no `resource` claim, from an IdP without `resource=`, is refused with `invalid_grant`** instead of `invalid_target`, which the draft requires.
 
+### Fixed
+
+- **A replica syncing stored policies while they were written could fail closed with no tampering** (#271). It read the policies between two reads of the audit chain and treated equal digests as "nothing changed", but two writes that put a policy back to its earlier text leave the digests equal while the policies read in between hold the other text. It now compares the seq of the latest policy row in the chain.
+
 ## [0.17.1] - 2026-12-16
 
 A security fix: Go 1.26.12 / 1.27.5 and `golang.org/x/net` v0.64.0 for GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052, plus a SCIM filter fix and the admission policy docs.
