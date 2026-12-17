@@ -128,12 +128,13 @@ The integration seams:
 | Mesh    | Integration                                                                                                                                                                       |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Envoy   | `ext_authz` → AuthZEN bridge ([examples/envoy-ext-authz](../examples/envoy-ext-authz), [portero](https://github.com/dyokto/portero))                                               |
-| Istio   | `omega agent` as the sidecars' identity over SDS, AuthZEN through `AuthorizationPolicy` `CUSTOM` ([omega-integrations/istio](https://github.com/dyokto/omega-integrations/tree/main/istio)) |
-| Linkerd | `omega agent` as the proxy identity over the SPIFFE Workload API, in mesh expansion mode ([omega-integrations/linkerd](https://github.com/dyokto/omega-integrations/tree/main/linkerd))                    |
+| Istio   | `omega agent` as the sidecars' identity over SDS, AuthZEN through `AuthorizationPolicy` `CUSTOM` ([omega-integrations/istio](https://github.com/dyokto/omega-integrations/tree/main/istio), archived) |
+| Linkerd | `omega agent` as the proxy identity over the SPIFFE Workload API, in mesh expansion mode ([omega-integrations/linkerd](https://github.com/dyokto/omega-integrations/tree/main/linkerd), archived)                    |
 
 Reference integrations for these and other out-of-tree projects
 (Gateway API, Crossplane, External Secrets Operator) live in
-[dyokto/omega-integrations](https://github.com/dyokto/omega-integrations).
+[dyokto/omega-integrations](https://github.com/dyokto/omega-integrations), which is archived and
+not maintained.
 
 ## Omega is not a SIEM
 
@@ -234,6 +235,7 @@ service, where its docs live, what it depends on. Omega ships an admin
 UI for its own state, not a catalog.
 
 [dyokto/backstage-plugin-omega](https://github.com/dyokto/backstage-plugin-omega)
+(archived, not maintained)
 shows, on a Backstage catalog entity annotated with its SPIFFE ID or
 Omega domain, where Omega places the workload and which Cedar policies
 name it. Its backend plugin reads the policy bundle as a
