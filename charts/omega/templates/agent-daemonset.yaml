@@ -91,8 +91,14 @@ spec:
             {{- if and .Values.server.policyBundleSigningKeySecret (not .Values.agent.localPDP.verifyBundle) }}
             {{- fail "server.policyBundleSigningKeySecret is set but agent.localPDP.verifyBundle is false: the agents would ignore the signatures" }}
             {{- end }}
+            {{- with .Values.agent.localPDP.policyServerURL }}
+            - --policy-server={{ . }}
+            {{- end }}
             {{- if .Values.agent.localPDP.verifyBundle }}
-            {{- if not .Values.server.policyBundleSigningKeySecret }}
+            {{- if and .Values.agent.localPDP.bundleKeyFromPolicyRelease (not .Values.agent.localPDP.policyServerURL) }}
+            {{- fail "agent.localPDP.bundleKeyFromPolicyRelease only applies with agent.localPDP.policyServerURL" }}
+            {{- end }}
+            {{- if and (not .Values.server.policyBundleSigningKeySecret) (not .Values.agent.localPDP.bundleKeyFromPolicyRelease) }}
             {{- fail "agent.localPDP.verifyBundle (the default) needs server.policyBundleSigningKeySecret: an agent that verifies signatures refuses every unsigned bundle. Set the secret, or agent.localPDP.verifyBundle=false to trust bundles on TLS alone" }}
             {{- end }}
             - --policy-bundle-key=/etc/omega/agent-tls/bundle.pub

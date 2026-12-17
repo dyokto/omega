@@ -11,7 +11,7 @@
 
 ## In-scope today
 
-- Single binary `omega` with subcommands: `server`, `agent`, `operator`, `domain`, `group`, `policy`, `svid`.
+- Single binary `omega` with subcommands: `server`, `agent`, `operator`, `domain`, `group`, `policy`, `svid`. `omega server identity` and `omega server policy` run the issuing and the deciding half of the server on their own.
 - Self-signed CA on first boot, or Vault PKI / step-ca / AWS Private CA / Google Cloud CAS / Azure Key Vault, or identities consumed from an upstream SPIRE / Istio trust domain. X.509-SVID and JWT-SVID; 30-minute X.509 validity.
   SPIFFE ID format `spiffe://omega.local/<domain-path>/<service>`.
 - SPIFFE Workload API on `/tmp/omega-agent.sock`, UID-based attestation, and an opt-in Kubernetes workload attestor in the agent for development and evaluation; Kubernetes ServiceAccount attestation on the server.
