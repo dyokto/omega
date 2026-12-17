@@ -6,11 +6,11 @@
 | --- | --- | --- | --- |
 | Omega Workload API socket replaced | CRITICAL | A process other than `omega` unlinks, renames or links a file in the agent's socket directory (`/run/omega`, `/var/run/omega`) or the default `/tmp/omega-agent.sock` | S1 |
 | Omega Workload API socket used from a shell tool | WARNING | A shell, `socat`, `nc`, `curl`, `grpcurl`, Python or Perl connects to `agent.sock` or `omega-agent.sock` | S1, S4 |
-| Omega private key opened by another process | CRITICAL | A process other than `omega` opens a `.key` file under `/var/lib/omega/ca`, `/etc/omega/bundle-signing` or `/etc/omega/agent-tls`, renames or links a file into one's place, or removes one | I1 |
+| Omega private key opened by another process | CRITICAL | A process other than `omega` opens a `.key` file under `/var/lib/omega/ca`, `/etc/omega/bundle-signing`, `/etc/omega/agent-tls` or `/etc/omega/tls`, renames or links a file into one's place, or removes one | I1 |
 | Omega state written by another process | ERROR | A process other than `omega` opens the SQLite database (`omega.db*` under `/var/lib/omega`) or the decision spool for writing, or removes or renames over one of them | T1, T2, T4 |
 | Unexpected process in an Omega container | ERROR | A program other than `/usr/local/bin/omega` starts in a container from `ghcr.io/dyokto/omega` | |
 
-The threat model is [docs/threat-model.md](../../docs/threat-model.md). The paths are the Helm chart's defaults as the process sees them in its own mount namespace: `server.dataDir` `/var/lib/omega` (the disk CA is in `ca/` under it), `agent.socketPath` `/run/omega/agent.sock`, the bundle signing key and the agent's client certificate under `/etc/omega/`. The container rule and the Kubernetes fields in the output come from Falco's container plugin, which the file requires (Falco 0.41 or later loads it by default).
+The threat model is [docs/threat-model.md](../../docs/threat-model.md). The paths are the Helm chart's defaults as the process sees them in its own mount namespace: `server.dataDir` `/var/lib/omega` (the disk CA is in `ca/` under it), `agent.socketPath` `/run/omega/agent.sock`, the bundle signing key, the agent's client certificate and the server's TLS key under `/etc/omega/`. The container rule and the Kubernetes fields in the output come from Falco's container plugin, which the file requires (Falco 0.41 or later loads it by default).
 
 ## Install
 

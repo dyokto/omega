@@ -97,6 +97,8 @@ echo "[demo] omega itself trips none of them"
 # stale socket before it binds, all as /usr/local/bin/omega.
 CGO_ENABLED=0 go -C "$REPO_ROOT" build -o "$WORK/omega" ./cmd/omega
 alerts() { grep -c '"rule":"' < <(docker logs "$NAME" 2>&1) || true; }
+# Let alerts from the last expect's repeated actions arrive first.
+sleep 5
 before="$(alerts)"
 docker run --rm -v "$WORK/omega:/usr/local/bin/omega:ro" "$ALPINE_IMAGE" sh -c '
 	omega server --http-addr 127.0.0.1:8080 --data-dir /var/lib/omega >/dev/null 2>&1 &

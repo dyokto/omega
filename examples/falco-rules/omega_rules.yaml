@@ -36,9 +36,10 @@
 
 # Directories that hold private keys: the disk CA under --data-dir (ca.key,
 # ca.next.key, which also sign JWT-SVIDs), the chart's policy bundle
-# signing key, and the agent's client key for the local PDP.
+# signing key, the agent's client key for the local PDP, and the server's
+# TLS key (server.tls).
 - list: omega_key_dirs
-  items: [/var/lib/omega/ca, /etc/omega/bundle-signing, /etc/omega/agent-tls]
+  items: [/var/lib/omega/ca, /etc/omega/bundle-signing, /etc/omega/agent-tls, /etc/omega/tls]
 
 # Directories that hold the SQLite database (policies, domains, the audit
 # chain) and the local PDP's decision spool.
