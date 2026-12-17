@@ -35,7 +35,13 @@ import (
 	"github.com/dyokto/omega/internal/server/tracing"
 )
 
-var tracer = tracing.Tracer("github.com/dyokto/omega/internal/server/api")
+// tracer is looked up from the global provider on every use. A Tracer
+// taken before otel.SetTracerProvider stays bound to the first provider
+// ever set (the global delegates once), so a package-level one keeps
+// sending spans there after the provider is replaced.
+func tracer() trace.Tracer {
+	return tracing.Tracer("github.com/dyokto/omega/internal/server/api")
+}
 
 // errIssuanceDisabledUpstream is surfaced (501) on the issuance and
 // token-exchange routes when the server runs in spire-upstream identity
@@ -398,7 +404,7 @@ func (s *Server) issueJWTSVID(w http.ResponseWriter, r *http.Request) {
 			"cnf": map[string]string{"x5t#S256": req.BindCertThumbprint},
 		}
 	}
-	_, issueSpan := tracer.Start(r.Context(), "ca.IssueJWTSVID",
+	_, issueSpan := tracer().Start(r.Context(), "ca.IssueJWTSVID",
 		trace.WithAttributes(
 			attribute.String("spiffe.id", id.String()),
 			attribute.StringSlice("jwt.audience", req.Audience),
@@ -572,7 +578,7 @@ func (s *Server) appendAudit(ctx context.Context, ev storage.AuditEvent) error {
 			return err
 		}
 	}
-	ctx, span := tracer.Start(ctx, "audit.append",
+	ctx, span := tracer().Start(ctx, "audit.append",
 		trace.WithAttributes(
 			attribute.String("audit.kind", ev.Kind),
 			attribute.String("audit.subject", ev.Subject),
@@ -704,7 +710,7 @@ func (s *Server) issueSVID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("csr: signature: %w", err))
 		return
 	}
-	_, issueSpan := tracer.Start(r.Context(), "ca.IssueSVID",
+	_, issueSpan := tracer().Start(r.Context(), "ca.IssueSVID",
 		trace.WithAttributes(attribute.String("spiffe.id", id.String())),
 	)
 	svid, err := s.ca.IssueSVID(id, csr)
@@ -842,7 +848,7 @@ func (s *Server) evaluateAccess(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	_, evalSpan := tracer.Start(r.Context(), "policy.Evaluate",
+	_, evalSpan := tracer().Start(r.Context(), "policy.Evaluate",
 		trace.WithAttributes(
 			attribute.String("authzen.subject.id", req.Subject.ID),
 			attribute.String("authzen.subject.type", req.Subject.Type),
@@ -978,7 +984,7 @@ func (s *Server) evaluateAccessBatch(w http.ResponseWriter, r *http.Request) {
 	// Capture the context returned by tracer.Start so per-evaluation
 	// spans (policy.Evaluate, audit.append) nest under this batch
 	// span instead of becoming siblings of it.
-	ctx, batchSpan := tracer.Start(r.Context(), "policy.EvaluateBatch",
+	ctx, batchSpan := tracer().Start(r.Context(), "policy.EvaluateBatch",
 		trace.WithAttributes(
 			attribute.Int("authzen.batch.size", len(req.Evaluations)),
 		),
@@ -1338,7 +1344,7 @@ func (s *Server) searchSubject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, span := tracer.Start(r.Context(), "policy.SearchSubject",
+	ctx, span := tracer().Start(r.Context(), "policy.SearchSubject",
 		trace.WithAttributes(
 			attribute.Int("authzen.search.candidates", len(window)),
 			attribute.String("authzen.action", req.Action.Name),
@@ -1395,7 +1401,7 @@ func (s *Server) searchResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, span := tracer.Start(r.Context(), "policy.SearchResource",
+	ctx, span := tracer().Start(r.Context(), "policy.SearchResource",
 		trace.WithAttributes(
 			attribute.Int("authzen.search.candidates", len(window)),
 			attribute.String("authzen.subject.id", req.Subject.ID),
@@ -1453,7 +1459,7 @@ func (s *Server) searchAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, span := tracer.Start(r.Context(), "policy.SearchAction",
+	ctx, span := tracer().Start(r.Context(), "policy.SearchAction",
 		trace.WithAttributes(
 			attribute.Int("authzen.search.candidates", len(window)),
 			attribute.String("authzen.subject.id", req.Subject.ID),
