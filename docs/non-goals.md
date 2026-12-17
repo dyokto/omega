@@ -28,7 +28,7 @@ replace them.
 | L7 proxy / mTLS data plane             | no         | Istio, Linkerd, Envoy ext\_authz          |
 | Log analytics, alerting, SIEM          | no         | Splunk, Elastic, Grafana Loki, Sentry     |
 | Agent runtime (LLM tool exec)          | no         | MCP servers, LangChain, A2A SDK           |
-| Developer portal (service catalog)     | no         | Backstage, with `backstage-plugin-omega`  |
+| Developer portal (service catalog)     | no         | Backstage                                 |
 | CRL / OCSP / OCSP Stapling             | no         | Short-lived SVIDs (rotation = revocation) |
 
 The rest of this page expands each "no" with the reasoning, and points
