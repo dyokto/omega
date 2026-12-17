@@ -41,11 +41,14 @@ const (
 // RequiredTyp = IDJAGTyp, ExactAudience, and omega's issuer URL as the
 // only audience. MTLSClientAuth and JWTClientAuth say which client
 // authentication methods the listener lets through, for the metadata.
+// Clients are pre-registered standard client_ids that authenticate
+// with private_key_jwt instead of a SPIFFE identity.
 type IDJAGConfig struct {
 	Registry        *oidc.Registry
 	MaxAssertionTTL time.Duration
 	MTLSClientAuth  bool
 	JWTClientAuth   bool
+	Clients         []IDJAGRegisteredClient
 }
 
 // WithIDJAG enables POST /oauth2/token and the RFC 8414 metadata.
@@ -58,6 +61,23 @@ func (s *Server) WithIDJAG(cfg IDJAGConfig) *Server {
 	}
 	s.idJAGMTLS = cfg.MTLSClientAuth
 	s.idJAGJWT = cfg.JWTClientAuth
+	s.idJAGClients = make(map[string]IDJAGRegisteredClient, len(cfg.Clients))
+	keyOwner := map[string]string{}
+	for _, c := range cfg.Clients {
+		// A second registration must not silently replace the first
+		// one's keys, and one key must not prove two client_ids; the
+		// CLI refuses both before it gets here.
+		if _, dup := s.idJAGClients[c.ClientID]; dup {
+			panic(fmt.Sprintf("api: ID-JAG client_id %q is registered more than once", c.ClientID))
+		}
+		for _, tp := range c.KeyThumbprints() {
+			if other, dup := keyOwner[tp]; dup {
+				panic(fmt.Sprintf("api: ID-JAG client_ids %q and %q share a key (thumbprint %s)", other, c.ClientID, tp))
+			}
+			keyOwner[tp] = c.ClientID
+		}
+		s.idJAGClients[c.ClientID] = c
+	}
 	// A client assertion lives at most MaxAssertionTTL, and go-jose
 	// accepts it up to 30s past exp, so remember its jti a little longer.
 	s.clientAssertionReplay = newReplayCache(s.idJAGMaxAssertionTTL + time.Minute)
@@ -97,7 +117,7 @@ func writeOAuthErr(w http.ResponseWriter, e *oauthError) {
 }
 
 // oauthToken accepts an ID-JAG as an RFC 7523 jwt-bearer assertion from
-// a SPIFFE-authenticated client and issues an RFC 9068 access token for
+// a SPIFFE-authenticated or registered client and issues an RFC 9068 access token for
 // the asserted user with the client in `act` (ADR 0024), so
 // /v1/token/exchange can extend it.
 func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
@@ -122,20 +142,33 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 
 	// Unauthenticated requests are not audited, so they cannot grow the
 	// chain; the route's request metrics still count the 401s.
-	clientID, authMethod, oerr := s.authenticateSPIFFEClient(r, form, issuer)
+	clientID, grantClientID, authMethod, oerr := s.authenticateIDJAGClient(r, form, issuer)
 	if oerr != nil {
 		if !clientID.IsZero() {
-			s.auditIDJAG(r, "deny", clientID.String(), "", map[string]any{"client_auth": authMethod, "error": oerr.code, "detail": oerr.desc})
+			row := map[string]any{"client_auth": authMethod, "error": oerr.code, "detail": oerr.desc}
+			if grantClientID != "" && grantClientID != clientID.String() {
+				row["registered_client_id"] = grantClientID
+			}
+			s.auditIDJAG(r, "deny", clientID.String(), "", row)
 		}
 		writeOAuthErr(w, oerr)
 		return
 	}
 
 	// Every refusal from here on is an authenticated client's ID-JAG
-	// attempt and is audited.
+	// attempt and is audited. client is the SPIFFE ID omega issues
+	// for; grantClientID is the identifier the ID-JAG must name, which
+	// differs only for a registered client.
 	client := clientID.String()
 	var user string
 	audit := map[string]any{"client_auth": authMethod}
+	// registeredClientID is the client_id a private_key_jwt client
+	// proved, and empty for a SPIFFE client.
+	var registeredClientID string
+	if grantClientID != client {
+		registeredClientID = grantClientID
+		audit["registered_client_id"] = grantClientID
+	}
 	fail := func(e *oauthError, detail string) {
 		audit["error"] = e.code
 		if detail != "" {
@@ -160,8 +193,13 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	audit["idp"] = claims.IDPName
 	audit["upstream_iss"] = claims.Issuer
 	audit["upstream_sub"] = claims.Subject
-	if oerr := s.checkIDJAGClaims(claims, clientID); oerr != nil {
+	if oerr := s.checkIDJAGClaims(claims, grantClientID); oerr != nil {
 		fail(oerr, "")
+		return
+	}
+	// A registration tied to one IdP redeems only that IdP's ID-JAGs.
+	if rc, ok := s.idJAGClients[registeredClientID]; ok && registeredClientID != "" && rc.IDP != "" && rc.IDP != claims.IDPName {
+		fail(newOAuthErr(http.StatusBadRequest, "invalid_grant", "client %q is registered for IdP %q, not %q", registeredClientID, rc.IDP, claims.IDPName), "")
 		return
 	}
 	jti, _ := claims.Raw["jti"].(string)
@@ -239,9 +277,11 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			Action:   policy.Action{Name: actionIDJAG},
 			Resource: policy.Entity{Type: "Spiffe", ID: client},
 			Context: map[string]any{
-				"delegation_depth":   1,
-				"requested_audience": resources,
-				"idp":                claims.IDPName,
+				"delegation_depth":     1,
+				"requested_audience":   resources,
+				"idp":                  claims.IDPName,
+				"client_auth":          authMethod,
+				"registered_client_id": registeredClientID,
 			},
 		})
 		if err != nil {
@@ -268,15 +308,23 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	// ADR 0024: the token is about the user (`sub`) and issued to the
 	// client, which acts for the user (RFC 8693 §4.1 `act`, RFC 9068
 	// `client_id`). `id_jag` records the grant the user came from.
+	// id_jag.client_auth says how the client proved itself, and
+	// id_jag.client_id is the registered client_id for private_key_jwt;
+	// the top-level client_id stays the SPIFFE ID that holds the token.
+	grant := map[string]any{
+		"idp":         claims.IDPName,
+		"iss":         claims.Issuer,
+		"sub":         claims.Subject,
+		"jti":         jti,
+		"client_auth": authMethod,
+	}
+	if registeredClientID != "" {
+		grant["client_id"] = registeredClientID
+	}
 	extra := map[string]any{
 		"act":       map[string]any{"sub": client},
 		"client_id": client,
-		"id_jag": map[string]any{
-			"idp": claims.IDPName,
-			"iss": claims.Issuer,
-			"sub": claims.Subject,
-			"jti": jti,
-		},
+		"id_jag":    grant,
 	}
 	if scope != "" {
 		extra["scope"] = scope
@@ -308,7 +356,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		Scope:           scope,
 		Resource:        svid.Audience,
 		SPIFFEID:        svid.SPIFFEID,
-		ClientID:        client,
+		ClientID:        grantClientID,
 		DelegationChain: chain,
 		KeyID:           svid.KeyID,
 	})
@@ -362,12 +410,16 @@ func parseTokenForm(w http.ResponseWriter, r *http.Request) (url.Values, *oauthE
 	return r.PostForm, nil
 }
 
-// authenticateSPIFFEClient accepts exactly one of spiffe_x509 (verified
-// mTLS client SVID) or spiffe_jwt (JWT-SVID client_assertion whose sole
-// aud is omega's issuer). spiffe_jwt binds the client only under
-// --require-auth, where a JWT-SVID without act can come from the client
-// alone; reaching it there needs --client-cert-optional.
-func (s *Server) authenticateSPIFFEClient(r *http.Request, form url.Values, issuer string) (spiffeid.ID, string, *oauthError) {
+// authenticateIDJAGClient accepts exactly one client authentication
+// method: spiffe_x509 (verified mTLS client SVID), spiffe_jwt
+// (JWT-SVID client_assertion whose sole aud is omega's issuer), or
+// private_key_jwt for a pre-registered standard client_id. spiffe_jwt
+// binds the client only under --require-auth, where a JWT-SVID
+// without act can come from the client alone; reaching it there
+// needs --client-cert-optional. It returns the SPIFFE ID omega
+// issues for and the client_id the ID-JAG must name; the two differ
+// only for a registered client.
+func (s *Server) authenticateIDJAGClient(r *http.Request, form url.Values, issuer string) (spiffeid.ID, string, string, *oauthError) {
 	assertionType := form.Get("client_assertion_type")
 	assertion := form.Get("client_assertion")
 	hasCert := r.TLS != nil && len(r.TLS.VerifiedChains) > 0
@@ -379,46 +431,58 @@ func (s *Server) authenticateSPIFFEClient(r *http.Request, form url.Values, issu
 	switch {
 	case assertionType != "" || assertion != "":
 		if hasCert {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusBadRequest, "invalid_request", "use one client authentication method: mTLS or client_assertion, not both")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusBadRequest, "invalid_request", "use one client authentication method: mTLS or client_assertion, not both")
+		}
+		if assertionType == clientAssertionTypeJWTBearer {
+			// Like spiffe_jwt, private_key_jwt needs a listener that lets
+			// a request through without a client certificate.
+			if len(s.idJAGClients) == 0 || !s.idJAGJWT {
+				return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "private_key_jwt client authentication is not enabled on this server")
+			}
+			client, oerr := s.authenticateRegisteredClient(form, issuer)
+			if oerr != nil {
+				return client.SPIFFEID, client.ClientID, authMethodPrivateKeyJWT, oerr
+			}
+			return client.SPIFFEID, client.ClientID, authMethodPrivateKeyJWT, nil
 		}
 		// Only accept the method the operator enabled and the metadata
 		// advertises, even if an embedder fronts this server with a laxer
 		// TLS ClientAuth than the CLI configures.
 		if !s.idJAGJWT {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "spiffe_jwt client authentication is not enabled on this server")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "spiffe_jwt client authentication is not enabled on this server")
 		}
 		if assertionType != clientAssertionTypeSPIFFE {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion_type must be %q", clientAssertionTypeSPIFFE)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion_type must be %q or %q", clientAssertionTypeSPIFFE, clientAssertionTypeJWTBearer)
 		}
 		if assertion == "" {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion is required")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion is required")
 		}
 		parsed, claims, err := s.ca.ParseJWTSVIDClaims(assertion)
 		if err != nil {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion: %s", err)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion: %s", err)
 		}
 		exp, okExp := claimExpiry(claims)
 		iat, okIat := claimNumericDate(claims, "iat")
 		if !okExp || !okIat {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must carry iat and exp")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must carry iat and exp")
 		}
 		jti, _ := claims["jti"].(string)
 		if jti == "" || len(jti) > dpopMaxJTI {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must carry a jti of at most %d bytes", dpopMaxJTI)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must carry a jti of at most %d bytes", dpopMaxJTI)
 		}
 		if life := exp.Sub(iat); life > s.idJAGMaxAssertionTTL {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion lifetime %s exceeds the accepted maximum %s", life, s.idJAGMaxAssertionTTL)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion lifetime %s exceeds the accepted maximum %s", life, s.idJAGMaxAssertionTTL)
 		}
 		if aud := audienceValues(claims["aud"]); len(aud) != 1 || aud[0] != issuer {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion aud must be exactly %q", issuer)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion aud must be exactly %q", issuer)
 		}
 		// A delegated or cert-bound JWT-SVID is not the client's own
 		// credential and must not authenticate it as a bearer.
 		if _, ok := claims["act"]; ok {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must not carry act")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must not carry act")
 		}
 		if _, ok := claims["cnf"]; ok {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must not carry cnf")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion must not carry cnf")
 		}
 		// A JWT-SVID assertion is a bearer credential, so it is single use:
 		// a leaked one cannot be replayed within its lifetime.
@@ -426,39 +490,39 @@ func (s *Server) authenticateSPIFFEClient(r *http.Request, form url.Values, issu
 		if errors.Is(err, errReplayOwnerQuota) {
 			// Authenticated by signature already, so hand the ID back for
 			// the audit row.
-			return parsed, authMethodSPIFFEJWT, newOAuthErr(http.StatusTooManyRequests, "invalid_request", "%s", err)
+			return parsed, parsed.String(), authMethodSPIFFEJWT, newOAuthErr(http.StatusTooManyRequests, "invalid_request", "%s", err)
 		}
 		if err != nil {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusServiceUnavailable, "temporarily_unavailable", "%s", err)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusServiceUnavailable, "temporarily_unavailable", "%s", err)
 		}
 		if !fresh {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion has already been used")
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_assertion has already been used")
 		}
 		id, method = parsed, authMethodSPIFFEJWT
 	case hasCert:
 		str, err := spiffeIDFromTLS(r.TLS)
 		if err != nil {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "%s", err)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "%s", err)
 		}
 		parsed, err := spiffeid.FromString(str)
 		if err != nil {
-			return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "%s", err)
+			return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "%s", err)
 		}
 		id, method = parsed, authMethodSPIFFEX509
 	default:
-		return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client authentication is required (mTLS X.509-SVID or a jwt-spiffe client_assertion)")
+		return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client authentication is required (mTLS X.509-SVID, a jwt-spiffe client_assertion, or private_key_jwt for a registered client)")
 	}
 	if !id.MemberOf(s.ca.TrustDomain()) {
-		return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client %q is not in trust domain %q", id, s.ca.TrustDomain())
+		return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client %q is not in trust domain %q", id, s.ca.TrustDomain())
 	}
 	if cid := form.Get("client_id"); cid != "" && cid != id.String() {
-		return spiffeid.ID{}, "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_id %q does not match the authenticated SPIFFE ID %q", cid, id)
+		return spiffeid.ID{}, "", "", newOAuthErr(http.StatusUnauthorized, "invalid_client", "client_id %q does not match the authenticated SPIFFE ID %q", cid, id)
 	}
-	return id, method, nil
+	return id, id.String(), method, nil
 }
 
 // checkIDJAGClaims applies the profile rules the registry does not.
-func (s *Server) checkIDJAGClaims(c *oidc.Claims, client spiffeid.ID) *oauthError {
+func (s *Server) checkIDJAGClaims(c *oidc.Claims, grantClientID string) *oauthError {
 	if c.Subject == "" {
 		return newOAuthErr(http.StatusBadRequest, "invalid_grant", "assertion has no sub claim")
 	}
@@ -471,9 +535,10 @@ func (s *Server) checkIDJAGClaims(c *oidc.Claims, client spiffeid.ID) *oauthErro
 	if life := c.ExpiresAt.Sub(c.IssuedAt); life > s.idJAGMaxAssertionTTL {
 		return newOAuthErr(http.StatusBadRequest, "invalid_grant", "assertion lifetime %s exceeds the accepted maximum %s", life, s.idJAGMaxAssertionTTL)
 	}
-	// The client's identifier at omega is its SPIFFE ID.
-	if cid, _ := c.Raw["client_id"].(string); cid != client.String() {
-		return newOAuthErr(http.StatusBadRequest, "invalid_grant", "assertion client_id %q does not match the authenticated client %q", cid, client)
+	// The ID-JAG must name the authenticated client: its SPIFFE ID,
+	// or the registered client_id it proved with private_key_jwt.
+	if cid, _ := c.Raw["client_id"].(string); cid != grantClientID {
+		return newOAuthErr(http.StatusBadRequest, "invalid_grant", "assertion client_id %q does not match the authenticated client %q", cid, grantClientID)
 	}
 	return nil
 }
@@ -578,6 +643,7 @@ type OAuthASMetadata struct {
 	AuthorizationGrantProfilesSupported []string `json:"authorization_grant_profiles_supported"`
 	TokenEndpointAuthMethodsSupported   []string `json:"token_endpoint_auth_methods_supported"`
 	DPoPSigningAlgValuesSupported       []string `json:"dpop_signing_alg_values_supported"`
+	TokenEndpointAuthSigningAlgValues   []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
 }
 
 func (s *Server) getOAuthASMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -593,6 +659,12 @@ func (s *Server) getOAuthASMetadata(w http.ResponseWriter, _ *http.Request) {
 	if s.idJAGJWT {
 		methods = append(methods, authMethodSPIFFEJWT)
 	}
+	var signingAlgs []string
+	if len(s.idJAGClients) > 0 && s.idJAGJWT {
+		methods = append(methods, authMethodPrivateKeyJWT)
+		// RFC 8414 §2: required when private_key_jwt is listed.
+		signingAlgs = dpopAlgNames()
+	}
 	writeJSON(w, http.StatusOK, OAuthASMetadata{
 		Issuer:                              iss,
 		TokenEndpoint:                       iss + "/oauth2/token",
@@ -601,5 +673,6 @@ func (s *Server) getOAuthASMetadata(w http.ResponseWriter, _ *http.Request) {
 		AuthorizationGrantProfilesSupported: []string{grantProfileIDJAG},
 		TokenEndpointAuthMethodsSupported:   methods,
 		DPoPSigningAlgValuesSupported:       dpopAlgNames(),
+		TokenEndpointAuthSigningAlgValues:   signingAlgs,
 	})
 }

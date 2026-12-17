@@ -28,6 +28,16 @@ staticClients:
       allowedScopes: ["issues:read"]
       audienceClientIDs:
         "https://omega.demo.local": "spiffe://omega.local/agents/claude-code"
+  # A client with no SPIFFE identity. Dex puts its own client ID,
+  # ema-app, in the ID-JAG; omega knows it from --id-jag-client and
+  # the client proves it with private_key_jwt.
+  - id: ema-app
+    secret: demo-secret
+    name: ema-app
+    redirectURIs: ['http://127.0.0.1/unused']
+    idJAGPolicies:
+      allowedAudiences: ["https://omega.demo.local"]
+      allowedScopes: ["issues:read"]
 staticPasswords:
   # password: "password"
   - email: alice@example.com

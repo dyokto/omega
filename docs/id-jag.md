@@ -135,7 +135,8 @@ The token Omega issues for it is an RFC 9068 JWT access token (`typ: at+jwt`), s
     "idp": "corp",
     "iss": "http://127.0.0.1:19100",
     "sub": "alice",
-    "jti": "9f1c..."
+    "jti": "9f1c...",
+    "client_auth": "spiffe_x509"
   },
   "exp": 1791635924
 }
@@ -171,12 +172,13 @@ omega server \
 | `--issuer-url` | Required. An ID-JAG's `aud` must equal it, and so must the sole `aud` of a JWT-SVID client assertion. |
 | `--id-jag-idp` | Repeatable. Trusts one IdP; its discovery document and JWKS are fetched on first use. One issuer per entry, and with several entries every template must contain `{idp}`. The optional, repeatable `resource=<uri>` key lists what an ID-JAG from this IdP grants when it has no `resource` claim; see [Limits](#limits). |
 | `--id-jag-max-assertion-ttl` | Rejects ID-JAGs, and JWT-SVID client assertions, whose `exp - iat` is longer. Default 5m. |
-| `--policy-dir` | Must contain a permit for the grant. Every grant is evaluated as `Action::"token.id_jag"` with `context.idp` and `context.requested_audience`, independent of `--enforce-token-exchange-policy`; with no permit every grant is denied, and `token.exchange` permits do not apply. |
+| `--policy-dir` | Must contain a permit for the grant. Every grant is evaluated as `Action::"token.id_jag"` with `context.idp`, `context.requested_audience`, `context.client_auth` and `context.registered_client_id`, independent of `--enforce-token-exchange-policy`; with no permit every grant is denied, and `token.exchange` permits do not apply. |
 | `--require-auth` + `--client-ca` | Required. Binds the ID-JAG to the agent: by default clients authenticate with their mTLS X.509-SVID (`spiffe_x509`). |
 | `--client-cert-optional` | Optional. Also admits clients without a cert, which then authenticate with a short-lived, single-use JWT-SVID client assertion (`spiffe_jwt`), a bearer credential rather than mTLS proof of possession. Gated routes still require a client SVID. See [ADR 0012](adr/0012-optional-client-certificates.md). |
 | `--id-jag-insecure-client-binding` | Development only. Lets `--id-jag-idp` start without `--require-auth`; clients then use a JWT-SVID client assertion that any caller could mint, so the binding does not hold. |
+| `--id-jag-client` | Optional, repeatable. Registers a standard OAuth `client_id` that has no SPIFFE identity, bound to one SPIFFE ID and a JWKS file: `'client_id=ema-app,spiffe_id=spiffe://<td>/agents/ema-app,jwks_file=./ema-app-jwks.json'`. See below. |
 
-Clients discover the endpoint at `GET /.well-known/oauth-authorization-server`. The document lists the jwt-bearer grant, the `urn:ietf:params:oauth:grant-profile:id-jag` profile and every SPIFFE client authentication method this listener lets through (`spiffe_x509` with `--client-ca`, `spiffe_jwt` when connections without a certificate are admitted), but never the trusted issuers.
+Clients discover the endpoint at `GET /.well-known/oauth-authorization-server`. The document lists the jwt-bearer grant, the `urn:ietf:params:oauth:grant-profile:id-jag` profile and every SPIFFE client authentication method this listener lets through (`spiffe_x509` with `--client-ca`, `spiffe_jwt` when connections without a certificate are admitted), plus `private_key_jwt` when a client is registered, but never the trusted issuers.
 
 Without a permit the grant is refused, so a deployment ships at least one. This one, which the demo loads, lets only AI agents acting for a federated human use the grant:
 
@@ -191,6 +193,41 @@ permit (
   principal.acting_for like "spiffe://omega.local/humans/*"
 };
 ```
+
+## Clients without a SPIFFE identity
+
+An MCP enterprise-managed authorization client is a standard OAuth
+client: the IdP knows it by a registered `client_id`, and it holds no
+SPIFFE identity. `--id-jag-client` registers such a client, binding
+its `client_id` to one SPIFFE ID in Omega's trust domain and to the
+public keys in `jwks_file` (read at startup, never fetched from the
+client). The client then authenticates with `private_key_jwt`
+(RFC 7523 §2.2): a `client_assertion` of type
+`urn:ietf:params:oauth:client-assertion-type:jwt-bearer` with
+`iss` = `sub` = the `client_id`, an `aud` that is Omega's issuer
+as a single string, and a single-use `jti`, signed by a registered
+key. The ID-JAG's `client_id` must equal the registered
+`client_id`; naming it without the assertion proves nothing. Omega
+issues the token for the bound SPIFFE ID, so policy, the delegation
+chain, and audit keep naming an identity in the trust domain, while
+the token response carries the registered `client_id`. Cedar sees
+`context.client_auth` (`private_key_jwt`) and
+`context.registered_client_id`. With `--client-ca` the client also
+needs `--client-cert-optional` to reach the endpoint without a
+certificate; Omega refuses to start otherwise. The optional `idp=<name>`
+key limits a client to ID-JAGs from that `--id-jag-idp`; without it the
+client may redeem a grant from any trusted IdP that names its
+`client_id`. One key may belong to only one `client_id`. The issued
+token's `id_jag` claim carries `client_auth: private_key_jwt` and the
+registered `client_id`, while the top-level `client_id` stays the
+bound SPIFFE ID that holds the token. The token response's
+`client_id` is the registered `client_id`, the name the client knows
+itself by, so it differs from the token's `client_id` claim on
+purpose: `/v1/token/exchange` and resource servers check the claim. There is no
+`client_secret`, no dynamic registration, and no CIMD; key rotation
+means editing `jwks_file` and restarting. The reasoning is in
+[ADR 0031](adr/0031-registered-id-jag-clients.md). [`examples/id-jag-dex`](../examples/id-jag-dex/)
+runs it with Dex as the IdP.
 
 ## Run the demo
 

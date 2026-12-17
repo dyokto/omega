@@ -42,6 +42,12 @@ func ReplayOwnerQuotaForTest(quota, n int) (ownerAccepted int, otherAccepted boo
 	return ownerAccepted, otherAccepted
 }
 
+// SetClientAssertionQuotaForTest lowers the per-client jti quota so a
+// test can reach it in a few requests.
+func (s *Server) SetClientAssertionQuotaForTest(n int) {
+	s.clientAssertionReplay.perOwner = n
+}
+
 // FailAuditForTest makes every audit append of the given kind fail.
 func (s *Server) FailAuditForTest(kind string) {
 	s.auditFault = func(ev storage.AuditEvent) error {

@@ -105,6 +105,7 @@ type jagEnv struct {
 	ca    identity.Authority
 	store *storage.Store
 	idp   *jagIDP
+	api   *api.Server
 }
 
 // permitIDJAG lets any client redeem an ID-JAG; the grant is always
@@ -128,6 +129,10 @@ func newJAGEnvWith(t *testing.T, cedarSrc string, tca *testCA) *jagEnv {
 // newJAGEnvTLS also lets the listener accept connections without a
 // client cert (--client-cert-optional) when certOptional is set.
 func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtAuth bool, defaultResources ...string) *jagEnv {
+	return newJAGEnvClients(t, cedarSrc, tca, certOptional, jwtAuth, nil, defaultResources...)
+}
+
+func newJAGEnvClients(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtAuth bool, clients []api.IDJAGRegisteredClient, defaultResources ...string) *jagEnv {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := storage.Open(filepath.Join(dir, "omega.db"))
@@ -160,7 +165,7 @@ func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtA
 	pdp := policy.New()
 	s := api.NewServer(store, ca, pdp).
 		WithRequireAuth(tca != nil).
-		WithIDJAG(api.IDJAGConfig{Registry: reg, MTLSClientAuth: tca != nil, JWTClientAuth: jwtAuth})
+		WithIDJAG(api.IDJAGConfig{Registry: reg, MTLSClientAuth: tca != nil, JWTClientAuth: jwtAuth, Clients: clients})
 	if cedarSrc != "" {
 		pdir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(pdir, "p.cedar"), []byte(cedarSrc), 0o644); err != nil {
@@ -186,7 +191,7 @@ func newJAGEnvTLS(t *testing.T, cedarSrc string, tca *testCA, certOptional, jwtA
 		srv.Start()
 	}
 	t.Cleanup(srv.Close)
-	return &jagEnv{srv: srv, ca: ca, store: store, idp: idp}
+	return &jagEnv{srv: srv, ca: ca, store: store, idp: idp, api: s}
 }
 
 // clientAssertion mints a JWT-SVID for id usable as a jwt-spiffe client assertion.

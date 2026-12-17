@@ -361,6 +361,46 @@ func TestServerCommandClientCertOptionalNeedsRequireAuth(t *testing.T) {
 	}
 }
 
+// A registered ID-JAG client has no certificate, so with a client CA
+// and certificates required it could never reach the token endpoint:
+// refuse that at startup instead of advertising private_key_jwt.
+func TestServerCommandIDJAGClientNeedsClientCertOptional(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeTestKeypair(t, dir)
+	cmd := newServerCommand()
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"--data-dir", t.TempDir(), "--tls-cert", certPath, "--tls-key", keyPath, "--client-ca", certPath, "--require-auth",
+		"--id-jag-idp", "name=corp,issuer=https://idp.example.com,template=spiffe://omega.local/humans/{idp}/{sub}",
+		"--id-jag-client", "client_id=ema-app,spiffe_id=spiffe://omega.local/agents/ema-app,jwks_file=" + dir + "/jwks.json"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "registered client authenticates without a client certificate") {
+		t.Fatalf("want a refusal without --client-cert-optional, got %v", err)
+	}
+}
+
+// idp= on --id-jag-client must name a configured --id-jag-idp.
+func TestServerCommandIDJAGClientUnknownIDP(t *testing.T) {
+	dir := t.TempDir()
+	jwks := dir + "/jwks.json"
+	src := `{"keys":[{"kty":"EC","crv":"P-256","use":"sig",` +
+		`"x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",` +
+		`"y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}`
+	if err := os.WriteFile(jwks, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newServerCommand()
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"--data-dir", t.TempDir(), "--issuer-url", "https://omega.example.com", "--id-jag-insecure-client-binding",
+		"--id-jag-idp", "name=corp,issuer=https://idp.example.com,template=spiffe://omega.local/humans/{idp}/{sub}",
+		"--id-jag-client", "client_id=ema-app,spiffe_id=spiffe://omega.local/agents/ema-app,idp=nope,jwks_file=" + jwks})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `names idp "nope"`) {
+		t.Fatalf("want the unknown idp refused, got %v", err)
+	}
+}
+
 // --ca-backend=gcp-cas without a pool must fail before any credential
 // lookup or network call.
 func TestServerCommandGCPCASNeedsPool(t *testing.T) {
