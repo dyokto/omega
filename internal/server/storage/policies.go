@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -69,7 +70,8 @@ func scanPolicy(sc interface{ Scan(...any) error }) (Policy, error) {
 	return p, nil
 }
 
-// ListPolicies returns every stored policy, ordered by id.
+// ListPolicies returns every stored policy, ordered by id byte for
+// byte, which a Postgres collation's ORDER BY need not be.
 func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+policyColumns+` FROM policies ORDER BY id`)
 	if err != nil {
@@ -84,7 +86,11 @@ func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // GetPolicy returns one stored policy.
@@ -141,7 +147,12 @@ func (s *Store) ChangePolicy(ctx context.Context, id string, change PolicyChange
 	if ev.Kind == "" {
 		return nil, AuditEvent{}, errors.New("policy change: audit kind is required")
 	}
+	// The audit row carries the same time as the policy row it records,
+	// so the chain alone gives created_at and updated_at.
 	now := time.Now().UTC()
+	if ev.Ts.IsZero() {
+		ev.Ts = now
+	}
 	switch {
 	case next == nil && cur == nil:
 		return nil, AuditEvent{}, ErrNotFound

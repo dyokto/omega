@@ -69,7 +69,7 @@ func newAuditCommand() *cobra.Command {
 		Use:   "audit",
 		Short: "Inspect the audit hash chain",
 	}
-	cmd.AddCommand(newAuditVerifyCommand())
+	cmd.AddCommand(newAuditVerifyCommand(), newAuditReplayCommand())
 	return cmd
 }
 

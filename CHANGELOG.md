@@ -16,11 +16,15 @@ changes (see [SECURITY.md](SECURITY.md)).
 - **`examples/id-jag-dex` redeems an ID-JAG issued by Dex**, built from a pinned commit because no Dex release issues ID-JAGs yet. CI runs it with the other examples, so interop with a real IdP stays checked. The `id-jag` example's client gains `--password` and `--connector-id` for it.
 - **Falco rules for Omega** ([`examples/falco-rules`](examples/falco-rules/)). Flag a process other than `omega` that replaces or dials the agent's Workload API socket, opens a signing key, or writes the database, and any other program in an Omega container. The demo validates the file, runs Falco with it, fires each rule and checks that `omega` itself fires none.
 - **`omega audit verify`** checks the audit hash chain through the server, or directly in its database with `--db` (opened read-only), and exits `0` when it verifies, `1` when it is broken or truncated below a checkpoint, and `2` when it could not be checked. On a break it prints the broken row and the one before it. `GET /v1/audit/verify` now returns a `reason` for the break and takes `from_seq` and `from_hash` to verify the rows after a recorded break. [docs/audit.md](docs/audit.md) covers checkpoints and what to do when the chain breaks.
+- **`omega audit replay domains|policies`** rebuilds the domains or the stored policies as of a seq or a time from the audit chain alone, and prints them in the shape of the list API. It verifies the rows it reads first and refuses when the chain is broken within them, or anywhere when those rows are not all keyed. Stored policies come back without their text. The database stays the record of current state. See [ADR 0033](docs/adr/0033-audit-replay.md) and [docs/audit.md](docs/audit.md#replaying-state-as-of-a-point-in-the-chain).
 
 ### Changed
 
 - `--federate-with` refuses endpoint URLs that carry userinfo, as SPIFFE Federation §5.2.1.1 and §5.2.2.1 require.
 - **An ID-JAG with no `resource` claim, from an IdP without `resource=`, is refused with `invalid_grant`** instead of `invalid_target`, which the draft requires.
+- **A stored policy's audit row now carries the time of the policy row it records.** It was taken a moment later, when the row was appended, so the chain alone now gives a policy's `created_at` and `updated_at`.
+- **A domain admin grant or revoke that changed nothing and could not be recorded no longer writes a `reverted` row.** The request still fails with `500`. A `reverted` row after a re-grant of an existing admin read as revoking the admin.
+- **`GET /v1/domains` and `GET /v1/policies` list in byte order of name and id on Postgres too.** They followed the database's collation, which can sort `media.news` before `media-tv`.
 
 ### Fixed
 
