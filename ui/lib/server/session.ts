@@ -27,6 +27,7 @@ import {
   type LoginClaims,
   random,
   refresh,
+  TokenError,
 } from "./oidc";
 import { omegaJSON } from "./upstream";
 
@@ -244,15 +245,29 @@ export async function currentSession(
 async function renew(cfg: AuthConfig, s: Session): Promise<Session | undefined> {
   if (s.refreshToken && Date.now() >= (s.renewAfter ?? 0)) {
     let fresh: { idToken: string; claims: IDClaims } | undefined;
+    let tokens: Awaited<ReturnType<typeof refresh>> | undefined;
     try {
-      const tokens = await refresh(cfg, s.refreshToken);
+      tokens = await refresh(cfg, s.refreshToken);
+    } catch (err) {
+      if (err instanceof TokenError) {
+        // The IdP refused the grant (invalid_grant and the like).
+        s.refreshToken = undefined;
+      } else {
+        // The IdP was unreachable or failed (5xx): try again later.
+        s.renewAfter = Date.now() + RENEW_RETRY_MS;
+      }
+    }
+    if (tokens) {
       // With rotation the old refresh token is spent: keep the new one
-      // at once (RFC 6749 section 6), so a failure below cannot lose it.
+      // at once (RFC 6749 section 6), so an omega outage below cannot
+      // lose it.
       if (tokens.refresh_token) s.refreshToken = tokens.refresh_token;
-      fresh = { idToken: tokens.id_token, claims: checkIDToken(cfg, tokens.id_token) };
-    } catch {
-      // The IdP refused or sent a bad ID token: do not ask again.
-      s.refreshToken = undefined;
+      try {
+        fresh = { idToken: tokens.id_token, claims: checkIDToken(cfg, tokens.id_token) };
+      } catch {
+        // A bad ID token: do not ask this IdP again.
+        s.refreshToken = undefined;
+      }
     }
     if (fresh) {
       try {

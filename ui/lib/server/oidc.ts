@@ -125,6 +125,19 @@ export async function authorizeURL(
   return url.href;
 }
 
+/**
+ * TokenError is a token endpoint's error response (RFC 6749 section
+ * 5.2): a 400 or 401 with an error code. It means the IdP refused the
+ * grant, unlike a 5xx or a failed connection.
+ */
+export class TokenError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function tokenRequest(cfg: AuthConfig, form: Record<string, string>): Promise<Tokens> {
   const doc = await discover(cfg);
   const body = new URLSearchParams(form);
@@ -149,15 +162,16 @@ async function tokenRequest(cfg: AuthConfig, form: Record<string, string>): Prom
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = (json as { error?: unknown }).error;
-    throw new Error(
-      `token endpoint answered ${res.status}${typeof err === "string" ? ` (${err})` : ""}`,
-    );
+    const msg = `token endpoint answered ${res.status}${typeof err === "string" ? ` (${err})` : ""}`;
+    if (res.status === 400 || res.status === 401) throw new TokenError(msg, res.status);
+    throw new Error(msg);
   }
   return TokenResponse.parse(json);
 }
 
 const withIDToken = (t: Tokens, grant: string) => {
-  if (!t.id_token) throw new Error(`the IdP returned no ID token for the ${grant} grant`);
+  // Asking again would get the same answer, so treat it as a refusal.
+  if (!t.id_token) throw new TokenError(`the IdP returned no ID token for the ${grant} grant`, 200);
   return { ...t, id_token: t.id_token };
 };
 
