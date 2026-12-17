@@ -57,12 +57,12 @@ Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare
 | Agent enrolment | Single-use join tokens (`omega join-token create`) that an agent on a machine with no platform identity redeems for its own SVID, then renews | [join-token.md](docs/join-token.md) |
 | Local decisions | The node agent decides from a synced copy of the policy, keeps working through a control-plane outage for a bounded time, and records every decision centrally | [local-pdp.md](docs/local-pdp.md) |
 | Federation | SPIFFE trust bundle exchange (`--federate-with`) | [conformance-spiffe.md](docs/conformance-spiffe.md) |
-| Audit | Hash-chained log with webhook and OTLP forwarding | [observability.md](docs/observability.md) |
+| Audit | Hash-chained log with webhook and OTLP forwarding, checked with `omega audit verify` | [audit.md](docs/audit.md) |
 | Kubernetes | Helm chart, `OmegaDomain` CRD, and a cert-manager `Issuer` / `ClusterIssuer` | [charts/omega](charts/omega/README.md) |
 
 Already running SPIRE? [examples/spire-authz](examples/spire-authz/) keeps SPIRE as the issuer and adds Omega's authorization, SCIM-provisioned people, node-local decisions and audit on top, end to end in one `make demo`.
 
-One binary runs every role: `omega server`, `omega agent`, `omega operator`, and the CLI (`omega domain`, `omega group`, `omega policy`, `omega svid`).
+One binary runs every role: `omega server`, `omega agent`, `omega operator`, and the CLI (`omega domain`, `omega group`, `omega policy`, `omega svid`, `omega ca`, `omega audit`).
 
 ## Three subjects, one model
 

@@ -54,6 +54,12 @@ The script:
    (`alice/read` allow, `alice/write` deny, `bob/read` deny)
 4. asserts that the receiver saw at least one `allow` and two `deny`
    events and that the HMAC signature was accepted on every batch
+5. checks the chain with `omega audit verify`, then stops the server,
+   rewrites the first forwarded `deny` to `allow` in the database, and
+   follows [docs/audit.md](../../docs/audit.md): `omega audit verify
+   --db` exits `1` at that row with `reason: hash`, the receiver still
+   holds the original `deny`, and the rows after it verify with
+   `--from-seq` / `--from-hash`
 
 Expected tail of the output:
 
@@ -63,7 +69,12 @@ Expected tail of the output:
   {"seq":2,"ts":"...","kind":"access.evaluate","subject":"alice","decision":"deny","payload":{...}, ...}
   {"seq":3,"ts":"...","kind":"access.evaluate","subject":"bob","decision":"deny","payload":{...}, ...}
 [demo] allow=1 deny=2
-[demo] success - signed audit batches delivered and verified
+[demo] verifying the audit chain
+[demo] stopping the server and rewriting row 2 to allow
+  ...
+[demo] break at seq 2 (hash); the receiver still holds the original deny
+[demo] rows after the break verify from the recorded checkpoint
+[demo] success - signed audit batches delivered and verified, and an edited row located
 ```
 
 ## Webhook contract

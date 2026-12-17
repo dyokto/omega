@@ -27,6 +27,7 @@ AuthZEN-compliant authorization, OIDC federation, and AI agent identity.`,
 		newSVIDCommand(),
 		newOperatorCommand(),
 		newCACommand(),
+		newAuditCommand(),
 	)
 
 	return root

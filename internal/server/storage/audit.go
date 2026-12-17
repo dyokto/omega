@@ -48,16 +48,48 @@ type AuditAnchor struct {
 	Count    int64
 }
 
+// AuditCheckpoint is a row the caller already trusts: Seq and the Hash
+// stored for it. VerifyAuditFrom starts the walk after it, requiring the
+// next row's prev_hash to be Hash. It lets the rows written after a
+// recorded break be verified, which a walk from genesis never reaches
+// because it stops at the first broken row.
+type AuditCheckpoint struct {
+	Seq  int64
+	Hash string
+}
+
+// Why a row broke the chain, in AuditVerification.Reason.
+const (
+	// AuditBreakPrevHash: the row's prev_hash is not the hash of the row
+	// before it. A row before it was deleted, rewritten together with
+	// its hash, or this row was inserted.
+	AuditBreakPrevHash = "prev_hash"
+	// AuditBreakHash: the row's stored hash is not the MAC of its own
+	// fields. The row was edited after it was written.
+	AuditBreakHash = "hash"
+	// AuditBreakUnknownKey: the row is keyed under a key_id the verifier
+	// does not hold, so its MAC cannot be checked.
+	AuditBreakUnknownKey = "unknown_key"
+	// AuditBreakDowngrade: an unkeyed row where the chain is keyed.
+	AuditBreakDowngrade = "downgrade"
+	// AuditBreakCheckpoint: the checkpoint row VerifyAuditFrom was given
+	// is gone, or its stored hash is no longer the checkpoint's hash.
+	AuditBreakCheckpoint = "checkpoint"
+)
+
 // AuditVerification is the result of walking the chain. FirstBadSeq is
 // the seq of the first row whose prev_hash linkage or MAC does not match
-// (0 when the walk is clean). Truncated is set only when an AuditAnchor
-// was supplied and the live tail is shorter than, or has diverged below,
-// the anchored checkpoint. Valid is true only when neither failure
-// occurred. Count and HeadHash describe the live chain and are suitable
-// for publishing as the next anchor.
+// (0 when the walk is clean), and Reason is one of the AuditBreak*
+// values for it. Truncated is set only when an AuditAnchor was supplied
+// and the live tail is shorter than, or has diverged below, the anchored
+// checkpoint. Valid is true only when neither failure occurred. Count
+// and HeadHash describe the rows walked (the whole chain, or the rows
+// after an AuditCheckpoint) and are suitable for publishing as the next
+// anchor.
 type AuditVerification struct {
 	Valid       bool
 	FirstBadSeq int64
+	Reason      string
 	Truncated   bool
 	Count       int64
 	HeadHash    string
@@ -252,13 +284,14 @@ func (s *Store) ListAudit(ctx context.Context, since int64, limit int) ([]AuditE
 // unkeyed SHA-256 path for "unkeyed" rows). The first row whose prev_hash
 // linkage or MAC fails sets FirstBadSeq.
 //
-// When a keyring is loaded, VerifyAudit additionally rejects downgrade
-// forgeries — an attacker writing an unkeyed (plain SHA-256) row chained
-// onto the keyed head. Two complementary checks catch this:
+// VerifyAudit also rejects downgrade forgeries, with or without a
+// keyring loaded — an attacker writing an unkeyed (plain SHA-256) row
+// chained onto the keyed head. Two complementary checks catch this:
 //   - the persisted keying epoch: any unkeyed row at or after the seq
 //     where keying began is forged;
-//   - contiguous-prefix: once a keyed row has been seen in the walk, any
-//     later unkeyed row is a downgrade.
+//   - contiguous-prefix: once a keyed row has been seen in the walk (or
+//     the checkpoint row VerifyAuditFrom starts at is keyed), any later
+//     unkeyed row is a downgrade.
 //
 // Legacy rows written before keying was enabled (seq below the epoch)
 // stay verifiable on the SHA-256 path, so the legitimate
@@ -270,21 +303,54 @@ func (s *Store) ListAudit(ctx context.Context, since int64, limit int) ([]AuditE
 // longer contains the anchored head hash — i.e. the newest rows were
 // deleted below the anchor. A clean, untruncated walk yields Valid=true.
 func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVerification, error) {
+	return s.VerifyAuditFrom(ctx, nil, anchor)
+}
+
+// VerifyAuditFrom is VerifyAudit starting after from instead of at
+// genesis, when from is non-nil. Rows below from.Seq are not checked;
+// row from.Seq must still be stored with from.Hash, else the result
+// breaks there with AuditBreakCheckpoint, and the first row after it
+// must chain onto from.Hash. Count and an anchor's Count are then the
+// number of rows after from.Seq.
+func (s *Store) VerifyAuditFrom(ctx context.Context, from *AuditCheckpoint, anchor *AuditAnchor) (AuditVerification, error) {
+	if from != nil && (from.Seq < 1 || from.Hash == "") {
+		return AuditVerification{}, errors.New("audit: a checkpoint needs a positive seq and a hash")
+	}
 	var (
 		keyedFrom int64
 		hasEpoch  bool
 	)
-	if s.auditKeyring != nil {
-		var err error
-		keyedFrom, hasEpoch, err = s.auditKeyedFromSeq(ctx)
-		if err != nil {
-			return AuditVerification{}, err
-		}
+	// Read the keying epoch even without a keyring: an unkeyed row at or
+	// after it is a downgrade whoever verifies, and a walk that starts
+	// from a checkpoint may never meet a keyed row to fail on.
+	keyedFrom, hasEpoch, err := s.auditKeyedFromSeq(ctx)
+	if err != nil {
+		return AuditVerification{}, err
 	}
 
+	start, prev := int64(0), genesisHash
+	sawKeyed := false
+	if from != nil {
+		// A checkpoint that is not in the database (a mistyped seq, one
+		// past the head, or a row since deleted or rewritten) would
+		// otherwise verify an empty or wrong range as clean.
+		var stored, storedKeyID string
+		err := s.db.QueryRowContext(ctx, s.rebind(`SELECT hash, key_id FROM audit_log WHERE seq = ?`), from.Seq).Scan(&stored, &storedKeyID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return AuditVerification{}, fmt.Errorf("audit: read checkpoint: %w", err)
+		}
+		if stored != from.Hash {
+			return AuditVerification{FirstBadSeq: from.Seq, Reason: AuditBreakCheckpoint, HeadHash: from.Hash}, nil
+		}
+		start, prev = from.Seq, from.Hash
+		// The rows before the checkpoint are not walked, so carry over
+		// whether the chain was already keyed at it.
+		sawKeyed = storedKeyID != "" && storedKeyID != keyIDUnkeyed
+	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id
-		 FROM audit_log ORDER BY seq ASC`,
+		s.rebind(`SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id
+		 FROM audit_log WHERE seq > ? ORDER BY seq ASC`),
+		start,
 	)
 	if err != nil {
 		return AuditVerification{}, fmt.Errorf("audit: verify query: %w", err)
@@ -299,10 +365,8 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 		keySnap = s.auditKeyring.Snapshot()
 	}
 
-	res := AuditVerification{HeadHash: genesisHash}
-	prev := genesisHash
-	sawAnchorHead := anchor != nil && anchor.HeadHash == genesisHash
-	sawKeyed := false
+	res := AuditVerification{HeadHash: prev}
+	sawAnchorHead := anchor != nil && anchor.HeadHash == prev
 	for rows.Next() {
 		var (
 			ev      AuditEvent
@@ -319,14 +383,14 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 
 		if res.FirstBadSeq == 0 {
 			switch {
-			case s.auditKeyring != nil && isUnkeyed && hasEpoch && ev.Seq >= keyedFrom:
+			case isUnkeyed && hasEpoch && ev.Seq >= keyedFrom:
 				// Downgrade: an unkeyed row at/after keying began. A
 				// forged row chained onto the keyed head lands here.
-				res.FirstBadSeq = ev.Seq
-			case s.auditKeyring != nil && isUnkeyed && sawKeyed:
+				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade
+			case isUnkeyed && sawKeyed:
 				// Downgrade (defense in depth): unkeyed row after a keyed
 				// row breaks the contiguous keyed suffix.
-				res.FirstBadSeq = ev.Seq
+				res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakDowngrade
 			default:
 				// isUnkeyed rows that reach here are legitimate legacy
 				// (pre-keying) rows → nil key → legacy SHA-256. Keyed rows
@@ -341,7 +405,7 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 						// report it as the first bad row rather than aborting
 						// the whole walk with a 500, which a DB-write attacker
 						// could otherwise trigger to DoS verification.
-						res.FirstBadSeq = ev.Seq
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakUnknownKey
 						resolvable = false
 					} else {
 						key = k
@@ -350,8 +414,11 @@ func (s *Store) VerifyAudit(ctx context.Context, anchor *AuditAnchor) (AuditVeri
 				if resolvable {
 					want := macAuditEvent(ev, key)
 					got, derr := hex.DecodeString(ev.Hash)
-					if ev.PrevHash != prev || derr != nil || !hmac.Equal(want, got) {
-						res.FirstBadSeq = ev.Seq
+					switch {
+					case ev.PrevHash != prev:
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakPrevHash
+					case derr != nil || !hmac.Equal(want, got):
+						res.FirstBadSeq, res.Reason = ev.Seq, AuditBreakHash
 					}
 				}
 			}

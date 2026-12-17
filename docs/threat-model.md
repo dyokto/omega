@@ -194,9 +194,10 @@ hide an authorization decision or an SVID issuance.
 
 - Mitigation: every audit row carries `prev_hash` and `hash` columns
   computed over `(seq, ts, kind, actor, subject, decision, payload,
-  prev_hash)`. `GET /v1/audit/verify` walks the chain from genesis;
-  the response includes `first_bad_seq`, the lowest sequence at which
-  the chain breaks.
+  prev_hash)`. `GET /v1/audit/verify` and `omega audit verify` walk
+  the chain from genesis; the result includes `first_bad_seq`, the
+  lowest sequence at which the chain breaks, and why. What to do when
+  it breaks is in [docs/audit.md](audit.md).
 - Mitigation: `--audit-hmac-key-file` keys the chain with
   HMAC-SHA-256 from a rotatable keyring (`SIGHUP` reload, per-row
   `key_id`), which makes it tamper-**resistant**: an attacker with

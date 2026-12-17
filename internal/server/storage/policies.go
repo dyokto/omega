@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -70,7 +70,8 @@ func scanPolicy(sc interface{ Scan(...any) error }) (Policy, error) {
 	return p, nil
 }
 
-// ListPolicies returns every stored policy, ordered by id.
+// ListPolicies returns every stored policy, ordered by id byte for
+// byte, which a Postgres collation's ORDER BY need not be.
 func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+policyColumns+` FROM policies ORDER BY id`)
 	if err != nil {
@@ -85,7 +86,11 @@ func (s *Store) ListPolicies(ctx context.Context) ([]Policy, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // GetPolicy returns one stored policy.
@@ -142,7 +147,12 @@ func (s *Store) ChangePolicy(ctx context.Context, id string, change PolicyChange
 	if ev.Kind == "" {
 		return nil, AuditEvent{}, errors.New("policy change: audit kind is required")
 	}
+	// The audit row carries the same time as the policy row it records,
+	// so the chain alone gives created_at and updated_at.
 	now := time.Now().UTC()
+	if ev.Ts.IsZero() {
+		ev.Ts = now
+	}
 	switch {
 	case next == nil && cur == nil:
 		return nil, AuditEvent{}, ErrNotFound
@@ -195,6 +205,13 @@ var ErrAuditRowUnverified = errors.New("policy audit row does not verify")
 // are taken as they are. Rows deleted from the chain are not detected
 // here; VerifyAudit walks the whole chain for that.
 func (s *Store) PolicyAuditDigests(ctx context.Context) (map[string]string, error) {
+	out, _, err := s.policyAuditState(ctx)
+	return out, err
+}
+
+// policyAuditState is PolicyAuditDigests plus the seq of the latest
+// policy change in the chain (0 when there is none).
+func (s *Store) policyAuditState(ctx context.Context) (map[string]string, int64, error) {
 	var (
 		keys      map[string][]byte
 		keyedFrom int64
@@ -203,17 +220,18 @@ func (s *Store) PolicyAuditDigests(ctx context.Context) (map[string]string, erro
 	if s.auditKeyring != nil {
 		var err error
 		if keyedFrom, hasEpoch, err = s.auditKeyedFromSeq(ctx); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		keys = s.auditKeyring.Snapshot()
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT seq, ts, kind, actor, subject, decision, payload, prev_hash, hash, key_id FROM audit_log
 		WHERE kind IN ('policy.create', 'policy.update', 'policy.delete') AND decision = 'ok' ORDER BY seq`)
 	if err != nil {
-		return nil, fmt.Errorf("query policy audit: %w", err)
+		return nil, 0, fmt.Errorf("query policy audit: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]string{}
+	var last int64
 	for rows.Next() {
 		var (
 			ev      AuditEvent
@@ -221,24 +239,25 @@ func (s *Store) PolicyAuditDigests(ctx context.Context) (map[string]string, erro
 			payload string
 		)
 		if err := rows.Scan(&ev.Seq, &ts, &ev.Kind, &ev.Actor, &ev.Subject, &ev.Decision, &payload, &ev.PrevHash, &ev.Hash, &ev.KeyID); err != nil {
-			return nil, fmt.Errorf("scan policy audit: %w", err)
+			return nil, 0, fmt.Errorf("scan policy audit: %w", err)
 		}
 		ev.Ts = time.Unix(0, ts).UTC()
 		ev.Payload = json.RawMessage(payload)
 		if s.auditKeyring != nil {
 			if err := checkAuditRowMAC(ev, keys, hasEpoch, keyedFrom); err != nil {
-				return nil, fmt.Errorf("%w: row %d: %v", ErrAuditRowUnverified, ev.Seq, err)
+				return nil, 0, fmt.Errorf("%w: row %d: %v", ErrAuditRowUnverified, ev.Seq, err)
 			}
 		}
 		var p struct {
 			NewDigest string `json:"new_digest"`
 		}
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
-			return nil, fmt.Errorf("%w: row %d: %v", ErrAuditRowUnverified, ev.Seq, err)
+			return nil, 0, fmt.Errorf("%w: row %d: %v", ErrAuditRowUnverified, ev.Seq, err)
 		}
 		out[ev.Subject] = p.NewDigest
+		last = ev.Seq
 	}
-	return out, rows.Err()
+	return out, last, rows.Err()
 }
 
 // checkAuditRowMAC checks one row's own MAC, as VerifyAudit does for
@@ -264,29 +283,42 @@ func checkAuditRowMAC(ev AuditEvent, keys map[string][]byte, hasEpoch bool, keye
 
 // PolicySet returns the stored policies together with the audit digests
 // (PolicyAuditDigests) of the same moment. The two are separate reads,
-// so they are taken between two reads of the digests and retried when a
+// so they are taken between two reads of the chain and retried when a
 // change committed in between: a change and its audit row commit
-// together, so equal digests on both sides mean the policies were read
-// from that same state. Comparing halves from either side of a commit
-// would look like tampering.
+// together, so the same latest policy row on both sides means the
+// policies were read from that same state. Comparing halves from either
+// side of a commit would look like tampering.
+//
+// The check is on the latest row's seq, not on the digests: two changes
+// that put a policy back to its earlier text leave the digests as they
+// were, while the policies read in between hold the other text.
 func (s *Store) PolicySet(ctx context.Context) ([]Policy, map[string]string, error) {
-	before, err := s.PolicyAuditDigests(ctx)
+	_, before, err := s.policyAuditState(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	for range 3 {
+		s.policySetHook("before-list")
 		items, err := s.ListPolicies(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		after, err := s.PolicyAuditDigests(ctx)
+		s.policySetHook("after-list")
+		recorded, after, err := s.policyAuditState(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		if maps.Equal(before, after) {
-			return items, after, nil
+		if before == after {
+			return items, recorded, nil
 		}
 		before = after
 	}
 	return nil, nil, errors.New("stored policies kept changing while being read; retrying on the next sync")
+}
+
+// policySetHook runs the test hook set by SetPolicySetHookForTest.
+func (s *Store) policySetHook(stage string) {
+	if s.policySetTestHook != nil {
+		s.policySetTestHook(stage)
+	}
 }

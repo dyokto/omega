@@ -52,7 +52,13 @@ func newDomainEnvWith(t *testing.T, cedarSrc string, configure func(*api.Server)
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	ca, err := identity.LoadOrCreate(filepath.Join(dir, "ca"), "omega.local")
+	return newDomainEnvOn(t, store, cedarSrc, configure, recorders...)
+}
+
+// newDomainEnvOn is newDomainEnvWith on a store the caller opened.
+func newDomainEnvOn(t *testing.T, store *storage.Store, cedarSrc string, configure func(*api.Server), recorders ...string) *domainEnv {
+	t.Helper()
+	ca, err := identity.LoadOrCreate(filepath.Join(t.TempDir(), "ca"), "omega.local")
 	if err != nil {
 		t.Fatalf("ca: %v", err)
 	}

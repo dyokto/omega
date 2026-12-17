@@ -341,7 +341,7 @@ func (s *Server) addDomainAdmin(w http.ResponseWriter, r *http.Request) {
 		// or that a concurrent request added.
 		undo := func(ctx context.Context) error {
 			if !inserted {
-				return nil
+				return errNothingUndone
 			}
 			return s.store.RemoveDomainAdmin(ctx, name, req.Principal)
 		}
@@ -374,7 +374,10 @@ func (s *Server) removeDomainAdmin(w http.ResponseWriter, r *http.Request) {
 	default:
 		ev := storage.AuditEvent{Kind: "domain.admin.remove", Actor: CallerSPIFFEID(r.Context()), Subject: name, Decision: "ok", Payload: mustJSON(map[string]string{"principal": principal})}
 		if !s.recordOrUndo(w, r, ev, func(ctx context.Context) error {
-			_, err := s.store.AddDomainAdmin(ctx, name, principal)
+			inserted, err := s.store.AddDomainAdmin(ctx, name, principal)
+			if err == nil && !inserted {
+				return errNothingUndone
+			}
 			return err
 		}) {
 			return
@@ -383,9 +386,16 @@ func (s *Server) removeDomainAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errNothingUndone is returned by an undo that found nothing of this
+// request's to revert, such as a grant that already existed.
+var errNothingUndone = errors.New("nothing to undo")
+
 // recordOrUndo appends the audit row for a committed change. If the
 // row cannot be written it reverts the change with undo and answers 500,
 // so no change to who administers what goes unrecorded.
+// An undo that returns errNothingUndone changed nothing, so no
+// "reverted" row is written: a reader of the chain would take it as
+// undoing an earlier change with the same row.
 func (s *Server) recordOrUndo(w http.ResponseWriter, r *http.Request, ev storage.AuditEvent, undo func(context.Context) error) bool {
 	if err := s.appendAudit(r.Context(), ev); err != nil {
 		ctx := context.WithoutCancel(r.Context())
@@ -393,7 +403,12 @@ func (s *Server) recordOrUndo(w http.ResponseWriter, r *http.Request, ev storage
 		// reload once the undo is done (or has failed); a failed reload
 		// fails closed.
 		defer s.refreshAfterWrite(ctx)
-		if uerr := undo(ctx); uerr != nil {
+		uerr := undo(ctx)
+		if errors.Is(uerr, errNothingUndone) {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("could not record %s; it changed nothing", ev.Kind))
+			return false
+		}
+		if uerr != nil {
 			slog.Error("audit append failed and the change could not be reverted", "kind", ev.Kind, "subject", ev.Subject, "err", uerr)
 			writeErr(w, http.StatusInternalServerError, fmt.Errorf("could not record %s, and reverting the change failed (%v); check the current state before retrying", ev.Kind, uerr))
 			return false
