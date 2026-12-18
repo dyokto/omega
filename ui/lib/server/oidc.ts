@@ -37,6 +37,7 @@ const IDClaims = z.object({
   iss: z.string(),
   aud: z.union([z.string(), z.array(z.string())]),
   exp: z.number(),
+  iat: z.number().optional().catch(undefined),
   sub: z.string(),
   nonce: z.string().optional(),
   // Read only when well-formed, so a malformed one is treated as absent.
@@ -53,11 +54,30 @@ export const pkceChallenge = (verifier: string) =>
   createHash("sha256").update(verifier).digest("base64url");
 
 let discovered: { issuer: string; doc: Discovery; at: number } | undefined;
+// A failed discovery is remembered briefly, so signed-out pages polling
+// the session do not turn into a request to the IdP each.
+let discoveryFailed: { issuer: string; err: Error; at: number } | undefined;
+const DISCOVERY_FAILURE_TTL_MS = 10_000;
 
 async function discover(cfg: AuthConfig): Promise<Discovery> {
   if (discovered?.issuer === cfg.issuer && Date.now() - discovered.at < 5 * 60_000) {
     return discovered.doc;
   }
+  if (
+    discoveryFailed?.issuer === cfg.issuer &&
+    Date.now() - discoveryFailed.at < DISCOVERY_FAILURE_TTL_MS
+  ) {
+    throw discoveryFailed.err;
+  }
+  try {
+    return await fetchDiscovery(cfg);
+  } catch (err) {
+    discoveryFailed = { issuer: cfg.issuer, err: err as Error, at: Date.now() };
+    throw err;
+  }
+}
+
+async function fetchDiscovery(cfg: AuthConfig): Promise<Discovery> {
   const res = await fetch(`${cfg.issuer}/.well-known/openid-configuration`, {
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),
@@ -80,6 +100,7 @@ async function discover(cfg: AuthConfig): Promise<Discovery> {
     }
   }
   discovered = { issuer: cfg.issuer, doc, at: Date.now() };
+  discoveryFailed = undefined;
   return doc;
 }
 
@@ -212,20 +233,31 @@ export function checkIDToken(cfg: AuthConfig, idToken: string, nonce?: string): 
   return claims;
 }
 
-/** How far the IdP's clock may run behind ours when auth_time is checked. */
-const CLOCK_SKEW_S = 60;
+/** Rounding slack, in seconds, for the auth_time checks. */
+const AUTH_TIME_SLACK_S = 5;
 
 /**
  * checkReauth checks that the IdP signed the person in during a login
  * that asked for it with max_age=0 (startedAt in ms): auth_time must be
- * present (OIDC Core 3.1.2.1) and not older than the login.
+ * present (OIDC Core 3.1.2.1) and fall within the login.
+ *
+ * With iat, both ends are on the IdP's clock: auth_time must be no
+ * earlier than iat minus how long the login has taken here, and not
+ * after iat, so the clocks of the IdP and the UI need not agree.
+ * Without iat it falls back to the login's start on the UI's clock.
  */
-export function checkReauth(claims: IDClaims, startedAt: number) {
-  if (claims.auth_time === undefined) {
+export function checkReauth(claims: IDClaims, startedAt: number, now = Date.now()) {
+  const authTime = claims.auth_time;
+  if (authTime === undefined) {
     throw new Error("the IdP did not say when it signed the person in (no auth_time)");
   }
-  if (claims.auth_time < Math.floor(startedAt / 1000) - CLOCK_SKEW_S) {
+  const elapsed = Math.ceil(Math.max(0, now - startedAt) / 1000);
+  const earliest = claims.iat !== undefined ? claims.iat - elapsed : Math.floor(startedAt / 1000);
+  if (authTime < earliest - AUTH_TIME_SLACK_S) {
     throw new Error("the IdP did not sign the person in again");
+  }
+  if (claims.iat !== undefined && authTime > claims.iat + AUTH_TIME_SLACK_S) {
+    throw new Error("the ID token's auth_time is after its iat");
   }
 }
 

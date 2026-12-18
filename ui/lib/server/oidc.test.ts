@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AuthConfig } from "./config.ts";
-import { checkIDToken, checkReauth, checkSameLogin, type LoginClaims } from "./oidc.ts";
+import {
+  checkIDToken,
+  checkReauth,
+  checkSameLogin,
+  type LoginClaims,
+  reauthSupported,
+} from "./oidc.ts";
 
 const cfg = { issuer: "https://idp.example", clientId: "omega-ui" } as AuthConfig;
 const now = () => Math.floor(Date.now() / 1000);
@@ -31,25 +37,51 @@ describe("checkIDToken", () => {
 });
 
 describe("checkReauth", () => {
-  const started = Date.now();
-  const s = Math.floor(started / 1000);
-  const cases: [string, number | undefined, RegExp | null][] = [
-    ["signed in after the login started", s + 5, null],
-    ["within the clock skew", s - 30, null],
-    ["no auth_time", undefined, /no auth_time/],
-    ["an IdP session from before", s - 3600, /did not sign the person in again/],
+  // The login started 20s ago on the UI's clock.
+  const now = Date.now();
+  const started = now - 20_000;
+  // The IdP's clock runs 300s behind the UI's.
+  const idpNow = Math.floor(now / 1000) - 300;
+  const cases: [string, Record<string, unknown>, RegExp | null][] = [
+    ["signed in during the login, IdP clock behind", { iat: idpNow, auth_time: idpNow - 10 }, null],
+    ["signed in at iat", { iat: idpNow, auth_time: idpNow }, null],
+    ["no auth_time", { iat: idpNow }, /no auth_time/],
+    ["an IdP session from before the login", { iat: idpNow, auth_time: idpNow - 59 }, /again/],
+    ["auth_time after iat", { iat: idpNow, auth_time: idpNow + 60 }, /after its iat/],
+    ["no iat: after the start on our clock", { auth_time: Math.floor(started / 1000) + 1 }, null],
+    [
+      "no iat: before the start on our clock",
+      { auth_time: Math.floor(started / 1000) - 60 },
+      /again/,
+    ],
   ];
-  for (const [name, authTime, err] of cases) {
+  for (const [name, claims, err] of cases) {
     it(name, () => {
-      const claims = checkIDToken(
-        cfg,
-        idToken(authTime === undefined ? {} : { auth_time: authTime }),
-      );
-      const run = () => checkReauth(claims, started);
+      const c = checkIDToken(cfg, idToken(claims));
+      const run = () => checkReauth(c, started, now);
       if (err) assert.throws(run, err);
       else assert.doesNotThrow(run);
     });
   }
+});
+
+describe("discovery failures", () => {
+  it("are remembered briefly instead of refetched on every call", async () => {
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response("down", { status: 503 });
+    }) as typeof fetch;
+    try {
+      const down = { ...cfg, issuer: "https://down.example" } as AuthConfig;
+      assert.equal(await reauthSupported(down), false);
+      assert.equal(await reauthSupported(down), false);
+      assert.equal(calls, 1);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
 });
 
 describe("checkIDToken leniency", () => {
