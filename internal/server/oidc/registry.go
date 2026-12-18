@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -30,9 +32,9 @@ import (
 // IDPConfig declares one upstream IdP that omega will accept tokens
 // from. Name is the operator-facing handle used in
 // `POST /v1/oidc/exchange` requests; Issuer is the OIDC discovery
-// origin (its `/.well-known/openid-configuration` is fetched at
-// boot); Audiences are the values an incoming token's `aud` claim
-// must match.
+// origin (its `/.well-known/openid-configuration` is fetched on
+// first use and again after a day); Audiences are the values an
+// incoming token's `aud` claim must match.
 type IDPConfig struct {
 	Name      string
 	Issuer    string
@@ -199,20 +201,34 @@ func (r *Registry) ValidateByIssuer(ctx context.Context, token string) (*Claims,
 // upstream IdP. Discovery + JWKS are cached behind a mutex; the JWKS
 // is re-fetched when validation fails with an unknown `kid`, with a
 // short cooldown to prevent thrash against a misconfigured IdP.
+//
+// The discovery document is cached for discoveryMaxAge and fetched
+// again on an unknown `kid`, so an IdP that moves its `jwks_uri` is
+// followed without a restart. A failed re-fetch keeps the last good
+// document; a failure is not retried within the cooldown.
 type idpClient struct {
 	cfg  IDPConfig
 	http *http.Client
+	now  func() time.Time
 
-	mu          sync.Mutex
-	jwksURI     string
-	jwks        *jose.JSONWebKeySet
-	lastRefresh time.Time
+	// discMu serializes discovery fetches so concurrent callers wait
+	// for one fetch rather than each sending their own.
+	discMu sync.Mutex
+
+	mu             sync.Mutex
+	jwksURI        string
+	discoveredAt   time.Time
+	discoveryErr   error
+	discoveryErrAt time.Time
+	jwks           *jose.JSONWebKeySet
+	lastRefresh    time.Time
 }
 
 func newIDPClient(cfg IDPConfig) *idpClient {
 	return &idpClient{
 		cfg:  cfg,
 		http: &http.Client{Timeout: 10 * time.Second},
+		now:  time.Now,
 	}
 }
 
@@ -223,75 +239,194 @@ type discoveryDocument struct {
 	JWKSURI string `json:"jwks_uri"`
 }
 
-func (c *idpClient) ensureDiscovery(ctx context.Context) error {
+const (
+	// discoveryMaxAge bounds how long a discovery document is used
+	// before it is fetched again. OIDC Discovery 1.0 sets no lifetime.
+	discoveryMaxAge = 24 * time.Hour
+	// discoveryStaleLimit bounds how long the last good document
+	// stands in while discovery fails. Past it, validation fails
+	// closed until the IdP answers again, so a jwks_uri the IdP moved
+	// away from (a revoked key, say) is not trusted indefinitely.
+	discoveryStaleLimit = 7 * 24 * time.Hour
+	// maxMetadataBytes caps a discovery document or JWKS body.
+	maxMetadataBytes = 1 << 20
+)
+
+// ensureDiscovery makes sure a jwks_uri is known. With force it
+// fetches the document again unless it was fetched within the
+// cooldown, which is how a `kid` miss follows a moved jwks_uri.
+func (c *idpClient) ensureDiscovery(ctx context.Context, force bool) error {
+	have, done, err := c.cachedDiscovery(force)
+	if done {
+		return err
+	}
+	if have {
+		// A usable document is cached: do not wait behind a fetch
+		// another caller already has in flight.
+		if !c.discMu.TryLock() {
+			return nil
+		}
+	} else {
+		c.discMu.Lock()
+	}
+	defer c.discMu.Unlock()
+	// Another caller may have finished a fetch while this one waited.
+	if have, done, err = c.cachedDiscovery(force); done {
+		return err
+	}
+	uri, err := c.fetchDiscovery(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.jwksURI != "" {
-		return nil
-	}
-	url := strings.TrimRight(c.cfg.Issuer, "/") + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("oidc: idp %q: build discovery request: %w", c.cfg.Name, err)
+		// A caller that gave up says nothing about the IdP, so only
+		// the IdP's own failures hold off the next fetch.
+		if ctx.Err() == nil {
+			c.discoveryErr, c.discoveryErrAt = err, c.now()
+		}
+		if have {
+			// Keep validating against the last good document.
+			slog.Warn("oidc: discovery refetch failed; using the last good document",
+				"idp", c.cfg.Name, "discovered_at", c.discoveredAt, "err", err)
+			return nil
+		}
+		return err
+	}
+	c.discoveryErr = nil
+	c.discoveredAt = c.now()
+	if uri != c.jwksURI {
+		// Keys from the old location say nothing about the new one.
+		c.jwksURI = uri
+		c.jwks = nil
+		c.lastRefresh = time.Time{}
+	}
+	return nil
+}
+
+// cachedDiscovery reports whether a jwks_uri is cached and whether
+// ensureDiscovery is done without a fetch, with the error to return.
+func (c *idpClient) cachedDiscovery(force bool) (have, done bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	age := now.Sub(c.discoveredAt)
+	have = c.jwksURI != "" && age < discoveryStaleLimit
+	switch {
+	case have && age < discoveryMaxAge && (!force || age < jwksRefreshCooldown):
+		return have, true, nil
+	case c.discoveryErr != nil && now.Sub(c.discoveryErrAt) < jwksRefreshCooldown:
+		if have {
+			return have, true, nil
+		}
+		return have, true, c.discoveryErr
+	}
+	return have, false, nil
+}
+
+func (c *idpClient) fetchDiscovery(ctx context.Context) (string, error) {
+	endpoint := strings.TrimRight(c.cfg.Issuer, "/") + "/.well-known/openid-configuration"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("oidc: idp %q: build discovery request: %w", c.cfg.Name, err)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("oidc: idp %q: fetch discovery: %w", c.cfg.Name, err)
+		return "", fmt.Errorf("oidc: idp %q: fetch discovery: %w", c.cfg.Name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		preview, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("oidc: idp %q: discovery returned %d: %s", c.cfg.Name, resp.StatusCode, strings.TrimSpace(string(preview)))
+		return "", fmt.Errorf("oidc: idp %q: discovery returned %d: %s", c.cfg.Name, resp.StatusCode, strings.TrimSpace(string(preview)))
 	}
 	var doc discoveryDocument
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return fmt.Errorf("oidc: idp %q: decode discovery: %w", c.cfg.Name, err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetadataBytes)).Decode(&doc); err != nil {
+		return "", fmt.Errorf("oidc: idp %q: decode discovery: %w", c.cfg.Name, err)
 	}
+	// OIDC Discovery 1.0 §4.3: the issuer must be identical.
 	if doc.Issuer != c.cfg.Issuer {
-		return fmt.Errorf("oidc: idp %q: discovery issuer %q does not match configured %q", c.cfg.Name, doc.Issuer, c.cfg.Issuer)
+		return "", fmt.Errorf("oidc: idp %q: discovery issuer %q does not match configured %q", c.cfg.Name, doc.Issuer, c.cfg.Issuer)
 	}
 	if doc.JWKSURI == "" {
-		return fmt.Errorf("oidc: idp %q: discovery has no jwks_uri", c.cfg.Name)
+		return "", fmt.Errorf("oidc: idp %q: discovery has no jwks_uri", c.cfg.Name)
 	}
-	c.jwksURI = doc.JWKSURI
-	return nil
+	// An https issuer must not hand out its keys over plain HTTP.
+	if isHTTPS(c.cfg.Issuer) && !isHTTPS(doc.JWKSURI) {
+		return "", fmt.Errorf("oidc: idp %q: discovery jwks_uri %q is not https", c.cfg.Name, doc.JWKSURI)
+	}
+	return doc.JWKSURI, nil
+}
+
+// isHTTPS compares the scheme case-insensitively (RFC 3986 §3.1).
+func isHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https"
 }
 
 const jwksRefreshCooldown = 30 * time.Second
 
+var (
+	errJWKSURIMoved = errors.New("oidc: jwks uri changed during refresh")
+	errJWKSCooldown = errors.New("oidc: jwks refresh cooldown in effect")
+)
+
+// refreshJWKS fetches the key set, once more if discovery moved it
+// while the first fetch was in flight.
 func (c *idpClient) refreshJWKS(ctx context.Context) error {
+	err := c.fetchJWKS(ctx)
+	if errors.Is(err, errJWKSURIMoved) {
+		err = c.fetchJWKS(ctx)
+	}
+	return err
+}
+
+func (c *idpClient) fetchJWKS(ctx context.Context) error {
 	c.mu.Lock()
-	if !c.lastRefresh.IsZero() && time.Since(c.lastRefresh) < jwksRefreshCooldown {
+	if !c.lastRefresh.IsZero() && c.now().Sub(c.lastRefresh) < jwksRefreshCooldown {
 		c.mu.Unlock()
-		return errors.New("oidc: jwks refresh cooldown in effect")
+		return errJWKSCooldown
 	}
 	uri := c.jwksURI
 	c.mu.Unlock()
 	if uri == "" {
 		return errors.New("oidc: jwks uri not yet discovered")
 	}
+	jwks, err := c.getJWKS(ctx, uri)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.jwksURI != uri {
+		return errJWKSURIMoved
+	}
+	if err != nil {
+		// A failure from the IdP starts the cooldown too, so a broken
+		// key endpoint is not asked again on every request.
+		if ctx.Err() == nil {
+			c.lastRefresh = c.now()
+		}
+		return err
+	}
+	c.jwks = jwks
+	c.lastRefresh = c.now()
+	return nil
+}
+
+func (c *idpClient) getJWKS(ctx context.Context, uri string) (*jose.JSONWebKeySet, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
-		return fmt.Errorf("oidc: idp %q: build jwks request: %w", c.cfg.Name, err)
+		return nil, fmt.Errorf("oidc: idp %q: build jwks request: %w", c.cfg.Name, err)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("oidc: idp %q: fetch jwks: %w", c.cfg.Name, err)
+		return nil, fmt.Errorf("oidc: idp %q: fetch jwks: %w", c.cfg.Name, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		preview, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("oidc: idp %q: jwks returned %d: %s", c.cfg.Name, resp.StatusCode, strings.TrimSpace(string(preview)))
+		return nil, fmt.Errorf("oidc: idp %q: jwks returned %d: %s", c.cfg.Name, resp.StatusCode, strings.TrimSpace(string(preview)))
 	}
 	var jwks jose.JSONWebKeySet
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return fmt.Errorf("oidc: idp %q: decode jwks: %w", c.cfg.Name, err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxMetadataBytes)).Decode(&jwks); err != nil {
+		return nil, fmt.Errorf("oidc: idp %q: decode jwks: %w", c.cfg.Name, err)
 	}
-	c.mu.Lock()
-	c.jwks = &jwks
-	c.lastRefresh = time.Now()
-	c.mu.Unlock()
-	return nil
+	return &jwks, nil
 }
 
 func (c *idpClient) jwksSnapshot() *jose.JSONWebKeySet {
@@ -312,7 +447,7 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 	if strings.TrimSpace(idToken) == "" {
 		return nil, errors.New("oidc: id_token is empty")
 	}
-	if err := c.ensureDiscovery(ctx); err != nil {
+	if err := c.ensureDiscovery(ctx, false); err != nil {
 		return nil, err
 	}
 	if c.jwksSnapshot() == nil {
@@ -341,10 +476,19 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 		}
 	}
 	if !keyFound {
-		if err := c.refreshJWKS(ctx); err != nil && !strings.Contains(err.Error(), "cooldown") {
+		// The IdP may have rotated its keys or moved them to a new
+		// jwks_uri: look at discovery again, then at the keys.
+		if err := c.ensureDiscovery(ctx, true); err != nil {
+			return nil, err
+		}
+		if err := c.refreshJWKS(ctx); err != nil && !errors.Is(err, errJWKSCooldown) {
 			return nil, err
 		}
 		jwks = c.jwksSnapshot()
+	}
+	if jwks == nil {
+		// Discovery moved the keys and fetching the new set failed.
+		return nil, fmt.Errorf("oidc: idp %q: no key set available", c.cfg.Name)
 	}
 	// One Claims call, two destinations: go-jose verifies the
 	// signature once and unmarshals into every dest. Calling twice
@@ -359,9 +503,19 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 	if std.Issuer != c.cfg.Issuer {
 		return nil, fmt.Errorf("oidc: idp %q: iss mismatch (token=%q config=%q)", c.cfg.Name, std.Issuer, c.cfg.Issuer)
 	}
+	// OIDC Core §2 makes sub, exp and iat REQUIRED (so does the ID-JAG
+	// draft); go-jose checks exp only when it is present.
+	switch {
+	case std.Subject == "":
+		return nil, fmt.Errorf("oidc: idp %q: token has no sub", c.cfg.Name)
+	case std.Expiry == nil:
+		return nil, fmt.Errorf("oidc: idp %q: token has no exp", c.cfg.Name)
+	case std.IssuedAt == nil:
+		return nil, fmt.Errorf("oidc: idp %q: token has no iat", c.cfg.Name)
+	}
 	if err := std.ValidateWithLeeway(jwt.Expected{
 		AnyAudience: jwt.Audience(c.cfg.Audiences),
-		Time:        time.Now(),
+		Time:        c.now(),
 	}, 30*time.Second); err != nil {
 		return nil, fmt.Errorf("oidc: idp %q: claim validation: %w", c.cfg.Name, err)
 	}

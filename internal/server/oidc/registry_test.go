@@ -392,3 +392,26 @@ func TestFakeIdPSignsCompactJWS(t *testing.T) {
 		t.Fatalf("not a JWS: %s", fmt.Sprintf("len=%d", len(parts)))
 	}
 }
+
+func TestRegistryRejectsTokenWithoutRequiredClaim(t *testing.T) {
+	idp := newFakeIDP(t)
+	reg, err := oidc.NewRegistry([]oidc.IDPConfig{{
+		Name:             "corp",
+		Issuer:           idp.issuer,
+		Audiences:        []string{"omega-test"},
+		SPIFFEIDTemplate: "spiffe://omega.local/humans/{sub}",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, claim := range []string{"sub", "exp", "iat"} {
+		t.Run(claim, func(t *testing.T) {
+			c := baseClaims(idp, "alice")
+			delete(c, claim)
+			_, err := reg.Validate(context.Background(), "corp", idp.sign(t, c))
+			if err == nil || !strings.Contains(err.Error(), "no "+claim) {
+				t.Fatalf("want a refusal of a token without %s, got %v", claim, err)
+			}
+		})
+	}
+}

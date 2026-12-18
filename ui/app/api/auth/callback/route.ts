@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { authState } from "@/lib/server/config";
-import { checkIDToken, redeemCode } from "@/lib/server/oidc";
+import { checkIDToken, checkReauth, redeemCode } from "@/lib/server/oidc";
 import {
   cookieOptions,
   createSession,
@@ -14,7 +14,8 @@ export const runtime = "nodejs";
 
 // GET /api/auth/callback finishes the login: it checks the state against
 // the login this browser started, redeems the code with the PKCE
-// verifier, checks the ID token's nonce, and exchanges the ID token at
+// verifier, checks the ID token's nonce (and, after prompt=login, its
+// auth_time), and exchanges the ID token at
 // omega for the person's JWT-SVID, which stays in the server-side
 // session. Any failure lands back on the UI with login_error set and no
 // session.
@@ -46,6 +47,7 @@ export async function GET(req: NextRequest) {
   try {
     const tokens = await redeemCode(cfg, code, login.verifier);
     const claims = checkIDToken(cfg, tokens.id_token, login.nonce);
+    if (login.reauthSince !== undefined) checkReauth(claims, login.reauthSince);
     const s = await createSession(cfg, tokens.id_token, claims, tokens.refresh_token);
     const res = done(login.returnTo);
     res.cookies.set(SESSION_COOKIE, s.id, cookieOptions(cfg.sessionMaxAge));

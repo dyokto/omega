@@ -10,7 +10,9 @@ import { useSession } from "@/lib/session";
 
 /**
  * AuthMenu is the topbar's sign-in state: nothing when sign-in is not
- * configured, a Sign in link when nobody is signed in, and the signed-in
+ * configured, Sign in (and, when the IdP reports auth_time, Another
+ * account, which makes it sign the person in again) when nobody is
+ * signed in, and the signed-in
  * person's SPIFFE ID with Sign out otherwise.
  */
 export function AuthMenu() {
@@ -31,9 +33,21 @@ export function AuthMenu() {
 
   if (!session.user) {
     return (
-      <Button asChild size="sm" variant="outline">
-        <a href={auth.loginUrl(pathname)}>Sign in</a>
-      </Button>
+      <div className="flex items-center gap-1">
+        {session.reauth && (
+          <Button asChild size="sm" variant="ghost">
+            <a
+              href={auth.loginUrl(pathname, true)}
+              title="Ask the IdP to sign you in again instead of reusing its session"
+            >
+              Another account
+            </a>
+          </Button>
+        )}
+        <Button asChild size="sm" variant="outline">
+          <a href={auth.loginUrl(pathname)}>Sign in</a>
+        </Button>
+      </div>
     );
   }
 

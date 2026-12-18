@@ -170,7 +170,7 @@ omega server \
 | Flag | Meaning |
 | --- | --- |
 | `--issuer-url` | Required. An ID-JAG's `aud` must equal it, and so must the sole `aud` of a JWT-SVID client assertion. |
-| `--id-jag-idp` | Repeatable. Trusts one IdP; its discovery document and JWKS are fetched on first use. One issuer per entry, and with several entries every template must contain `{idp}`. The optional, repeatable `resource=<uri>` key lists what an ID-JAG from this IdP grants when it has no `resource` claim; see [Limits](#limits). |
+| `--id-jag-idp` | Repeatable. Trusts one IdP; its discovery document and JWKS are fetched on first use, and the discovery document again after a day or when a token names an unknown `kid`. One issuer per entry, and with several entries every template must contain `{idp}`. The optional, repeatable `resource=<uri>` key lists what an ID-JAG from this IdP grants when it has no `resource` claim; see [Limits](#limits). |
 | `--id-jag-max-assertion-ttl` | Rejects ID-JAGs, and JWT-SVID client assertions, whose `exp - iat` is longer. Default 5m. |
 | `--policy-dir` | Must contain a permit for the grant. Every grant is evaluated as `Action::"token.id_jag"` with `context.idp`, `context.requested_audience`, `context.client_auth` and `context.registered_client_id`, independent of `--enforce-token-exchange-policy`; with no permit every grant is denied, and `token.exchange` permits do not apply. |
 | `--require-auth` + `--client-ca` | Required. Binds the ID-JAG to the agent: by default clients authenticate with their mTLS X.509-SVID (`spiffe_x509`). |

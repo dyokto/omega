@@ -130,6 +130,7 @@ export const Session = z.object({
   configured: z.boolean(),
   error: z.string().optional(),
   expired: z.boolean().optional(),
+  reauth: z.boolean().optional(),
   user: z.object({ spiffe_id: z.string(), name: z.string(), expires_at: z.string() }).optional(),
   csrf: z.string().optional(),
 });
@@ -143,7 +144,9 @@ export const auth = {
     if (!res.ok) throw new OmegaError(res.status, "session", await errorDetail(res));
     return Session.parse(await res.json());
   },
-  loginUrl: (returnTo: string) => `/api/auth/login?return_to=${encodeURIComponent(returnTo)}`,
+  /** With reauth the IdP signs the person in again instead of reusing its session. */
+  loginUrl: (returnTo: string, reauth = false) =>
+    `/api/auth/login?return_to=${encodeURIComponent(returnTo)}${reauth ? "&prompt=login" : ""}`,
   logout: async () => {
     const res = await fetch("/api/auth/logout", {
       method: "POST",
