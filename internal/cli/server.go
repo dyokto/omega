@@ -699,6 +699,9 @@ func newServerCommand() *cobra.Command {
 					return err
 				}
 				apiServer = apiServer.WithJoinTokenIDPrefixes(prefixes)
+				if auditKeyring == nil {
+					fmt.Fprintln(os.Stderr, "omega server: WARN --join-token-id-prefix without --audit-hmac-key-file: join token rows are not MAC'd, so a database writer can add a token for any identity under the prefixes")
+				}
 			}
 			if bundleSigningKeyFile != "" {
 				key, err := loadBundleSigningKey(bundleSigningKeyFile)
