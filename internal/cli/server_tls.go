@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 )
 
 // serverTLS is the listener's TLS material. The keypair and --client-ca
@@ -31,6 +32,11 @@ type serverTLS struct {
 	pool      *x509.CertPool
 	poolFrom  []byte // the bundle pool was built from
 	poolStale bool   // fileCAs changed since pool was built
+	// fetches numbers each read of the bundle in the order it started, and
+	// poolGen is the number of the read poolFrom came from. A read that
+	// started earlier never replaces a later one.
+	fetches atomic.Uint64
+	poolGen uint64
 }
 
 // buildServerTLS reads the TLS flags. It returns (nil, nil) when no
@@ -139,14 +145,21 @@ func (s *serverTLS) current() (tls.Certificate, *x509.CertPool) {
 	}
 	// Outside the lock: with an external CA backend the bundle can come
 	// from the issuer when its cache has expired.
+	gen := s.fetches.Add(1)
 	var bundle []byte
 	if s.bundle != nil {
 		bundle = s.bundle()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pool == nil || s.poolStale || !bytes.Equal(bundle, s.poolFrom) {
-		own := parsePEMCerts(bundle)
+	if gen > s.poolGen {
+		if !bytes.Equal(bundle, s.poolFrom) {
+			s.poolFrom, s.poolStale = bytes.Clone(bundle), true
+		}
+		s.poolGen = gen
+	}
+	if s.pool == nil || s.poolStale {
+		own := parsePEMCerts(s.poolFrom)
 		if s.ownCAs == nil {
 			s.ownCAs = make(map[string]bool)
 		}
@@ -164,7 +177,7 @@ func (s *serverTLS) current() (tls.Certificate, *x509.CertPool) {
 				pool.AddCert(c)
 			}
 		}
-		s.pool, s.poolFrom, s.poolStale = pool, bytes.Clone(bundle), false
+		s.pool, s.poolStale = pool, false
 	}
 	return s.cert, s.pool
 }

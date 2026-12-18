@@ -369,3 +369,54 @@ func TestServerTLSRotationBeforeFirstHandshake(t *testing.T) {
 		t.Fatalf("SVID from the new CA: %v", err)
 	}
 }
+
+// Handshake A reads the bundle before `omega ca retire` and is slow to
+// apply it; handshake B reads it after and applies it first. A must not
+// put the retired CA back into the client CAs.
+func TestServerTLSOlderBundleReadDoesNotWin(t *testing.T) {
+	r := newRotatingCA(t)
+	retiredSVID := r.svid("spiffe://omega.local/workload")
+	r.step("prepare")
+	r.step("activate")
+	before := r.ca.BundlePEM()
+	r.step("retire")
+	after := r.ca.BundlePEM()
+	certPath, keyPath, caPath := r.writeServerFiles(t.TempDir(), after)
+
+	var next atomic.Pointer[[]byte]
+	next.Store(&after)
+	aRead, aGo := make(chan struct{}), make(chan struct{})
+	var stallA atomic.Bool
+	st, err := buildServerTLS(certPath, keyPath, caPath, false, func() []byte {
+		b := *next.Load()
+		if stallA.CompareAndSwap(true, false) {
+			close(aRead)
+			<-aGo
+		}
+		return b
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	next.Store(&before)
+	stallA.Store(true)
+	aDone := make(chan struct{})
+	go func() {
+		defer close(aDone)
+		st.current()
+	}()
+	<-aRead // A holds the bundle from before the retire
+	next.Store(&after)
+	st.current() // B applies the bundle from after it
+	close(aGo)
+	<-aDone
+
+	st.mu.Lock()
+	pool := st.pool
+	st.mu.Unlock()
+	opts := x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	if _, err := retiredSVID.Leaf.Verify(opts); err == nil {
+		t.Fatal("the bundle read before the retire replaced the one read after it: the retired CA is trusted again")
+	}
+}
