@@ -160,7 +160,6 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 		refuse(finish, http.StatusBadGateway, err, claims)
 		return
 	}
-	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	// An enrollment is not handed out without its audit record.
 	if err := s.appendAudit(finish, storage.AuditEvent{
 		Kind:     "attest.aws_iid",
@@ -182,6 +181,8 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	// Counted only once the SVID goes out with its audit row.
+	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	writeJSON(w, http.StatusOK, AWSIIDAttestResponse{
 		SPIFFEID:  id.String(),
 		SVID:      string(svid.CertPEM),

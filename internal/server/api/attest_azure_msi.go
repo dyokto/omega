@@ -117,7 +117,6 @@ func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadGateway, fmt.Errorf("issue svid: %w", err), claims)
 		return
 	}
-	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	// An enrollment is not handed out without its audit record. The SVID
 	// is already signed, so the record is written even if the client has
 	// gone.
@@ -139,6 +138,8 @@ func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("audit: %w", err))
 		return
 	}
+	// Counted only once the SVID goes out with its audit row.
+	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	writeJSON(w, http.StatusOK, AzureMSIAttestResponse{
 		SPIFFEID:  id.String(),
 		SVID:      string(svid.CertPEM),

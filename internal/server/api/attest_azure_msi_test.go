@@ -222,9 +222,14 @@ func TestAttestAzureMSILimitsDenyRowsPerIdentity(t *testing.T) {
 func TestAttestAzureMSIFailsClosedWhenAuditFails(t *testing.T) {
 	env := newMSIEnv(t, "spiffe://omega.local/azure/{object_id}")
 	env.api.FailAuditForTest("attest.azure_msi")
+	issued := metrics.SVIDIssued.WithLabelValues("x509")
+	before := testutil.ToFloat64(issued)
 	status, raw := postAzureMSI(t, env.srv.URL, api.AzureMSIAttestRequest{Token: env.token(t, nil), CSR: attestCSR(t)})
 	if status != http.StatusInternalServerError || strings.Contains(string(raw), "BEGIN CERTIFICATE") {
 		t.Fatalf("audit down: %d %s", status, raw)
+	}
+	if got := testutil.ToFloat64(issued) - before; got != 0 {
+		t.Fatalf("omega_svid_issued_total grew by %v for an SVID that was not handed out", got)
 	}
 }
 

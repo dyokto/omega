@@ -372,9 +372,14 @@ func TestAttestAWSIIDFailsClosedWhenAuditFails(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	doc := region.signIID(t, "i-1", time.Now().Add(-time.Minute))
+	issued := metrics.SVIDIssued.WithLabelValues("x509")
+	before := testutil.ToFloat64(issued)
 	status, raw := postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: doc, CSR: attestCSR(t)})
 	if status != http.StatusInternalServerError || strings.Contains(string(raw), "BEGIN CERTIFICATE") {
 		t.Fatalf("audit down: %d %s", status, raw)
+	}
+	if got := testutil.ToFloat64(issued) - before; got != 0 {
+		t.Fatalf("omega_svid_issued_total grew by %v for an SVID that was not handed out", got)
 	}
 	s.FailAuditForTest("none")
 	if status, raw := postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: doc, CSR: attestCSR(t)}); status != http.StatusOK {
