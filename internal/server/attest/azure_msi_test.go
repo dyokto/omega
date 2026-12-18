@@ -195,6 +195,11 @@ func TestAzureMSIAttest(t *testing.T) {
 		{name: "no oid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "oid") })), wantErr: "no oid", signed: true},
 		{name: "user token (scp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["scp"] = "user_impersonation" })), wantErr: "for a user", signed: true},
 		{name: "user token (idtyp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["idtyp"] = "user" })), wantErr: "for a user", signed: true},
+		// A client-credentials token of an ordinary service principal:
+		// an app token with no user claims, but no xms_mirid either.
+		{name: "service principal token", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "idtyp"); delete(c, "xms_mirid") })), wantErr: "not a managed identity", signed: true},
+		{name: "app token without xms_mirid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "xms_mirid") })), wantErr: "not a managed identity", signed: true},
+		{name: "xms_mirid not a resource ID", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["xms_mirid"] = "web-id" })), wantErr: "not a managed identity", signed: true},
 		{name: "empty", token: " ", wantErr: "empty"},
 		{name: "oversized", token: strings.Repeat("a", maxAzureTokenLen+1), wantErr: "more than"},
 		{name: "not a jwt", token: "a.b.c", wantErr: "parse"},

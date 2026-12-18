@@ -292,11 +292,32 @@ func (a *AzureMSIAttestor) Attest(ctx context.Context, token string) (*AzureMSIC
 	if c.Scope != "" || (c.IDType != "" && c.IDType != "app") {
 		return out, fmt.Errorf("%w: token was issued for a user, not a managed identity", ErrMSITokenRejected)
 	}
+	// Nothing else tells a managed identity's token from a
+	// client-credentials token of any service principal in the tenant
+	// that can get omega's audience. Entra puts xms_mirid, the identity's
+	// Azure resource ID, only in managed-identity tokens.
+	if !isAzureResourceID(c.MIRID) {
+		return out, fmt.Errorf("%w: token has no xms_mirid resource ID, so it is not a managed identity's", ErrMSITokenRejected)
+	}
 	if r, ok := parseAzureResourceID(c.MIRID); ok {
 		out.SubscriptionID, out.ResourceGroup = r.subscription, r.group
 		out.ResourceProvider, out.ResourceType, out.ResourceName = r.provider, r.typ, r.name
 	}
 	return out, nil
+}
+
+// isAzureResourceID reports whether id looks like an Azure resource ID,
+// /subscriptions/{sub}/resourceGroups/{rg}/providers/..., child
+// resources included.
+func isAzureResourceID(id string) bool {
+	parts := strings.Split(strings.TrimPrefix(id, "/"), "/")
+	if len(parts) < 8 || !strings.HasPrefix(id, "/") ||
+		!strings.EqualFold(parts[0], "subscriptions") ||
+		!strings.EqualFold(parts[2], "resourceGroups") ||
+		!strings.EqualFold(parts[4], "providers") {
+		return false
+	}
+	return !slices.Contains(parts, "")
 }
 
 type azureResourceID struct {

@@ -359,10 +359,9 @@ func (s *Server) Handler() http.Handler {
 		// The attestation enrollment paths (POST /v1/attest/k8s,
 		// POST /v1/attest/aws-iid, POST /v1/attest/azure-msi,
 		// POST /v1/attest/join-token and POST /v1/oidc/exchange) carry
-		// their own platform-rooted,
-		// server-issued or external-IdP proof and are how a workload
-		// obtains its *first* SVID, so they are gated by the leader check
-		// only, not by requireSPIFFEAuth -
+		// their own platform-rooted, server-issued or external-IdP proof
+		// and are how a workload obtains its *first* SVID, so they are
+		// gated by the leader check only, not by requireSPIFFEAuth -
 		// requiring an Omega client SVID here would break the bootstrap
 		// chicken-and-egg the trust-model design (#83) calls out. They derive
 		// identity from validated input, never a caller-asserted spiffe_id.

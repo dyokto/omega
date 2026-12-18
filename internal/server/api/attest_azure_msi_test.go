@@ -160,7 +160,11 @@ func TestAttestAzureMSI(t *testing.T) {
 			wantStatus: http.StatusUnauthorized, wantAudit: "deny"},
 		{name: "tenant not allowed", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { c["tid"] = "00000000-0000-4000-8000-0000000000ff" },
 			wantStatus: http.StatusUnauthorized, untrusted: true},
-		{name: "resource template without xms_mirid", template: "spiffe://omega.local/azure/{resource_group}/{object_id}", edit: func(c map[string]any) { delete(c, "xms_mirid") },
+		{name: "service principal token", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { delete(c, "xms_mirid"); delete(c, "idtyp") },
+			wantStatus: http.StatusUnauthorized, wantAudit: "deny"},
+		{name: "resource template with a child resource ID", template: "spiffe://omega.local/azure/{resource_group}/{object_id}", edit: func(c map[string]any) {
+			c["xms_mirid"] = "/subscriptions/sub-1/resourcegroups/rg-web/providers/Microsoft.Web/sites/app/slots/staging"
+		},
 			wantStatus: http.StatusBadRequest, wantAudit: "deny"},
 		{name: "template outside the trust domain", template: "spiffe://elsewhere.example/{object_id}", wantStatus: http.StatusBadRequest, wantAudit: "deny"},
 		{name: "bad csr", template: "spiffe://omega.local/azure/{object_id}", csr: "nope", wantStatus: http.StatusBadRequest, wantAudit: "deny"},
