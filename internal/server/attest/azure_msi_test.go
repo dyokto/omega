@@ -171,16 +171,19 @@ func TestAzureMSIAttest(t *testing.T) {
 		name    string
 		token   string
 		wantErr string
+		// signed: the error comes after the signature verified, so it
+		// is not ErrMSITokenUnverified.
+		signed bool
 	}{
 		{name: "v1.0 token", token: signMSIToken(t, k1, jose.RS256, "k1", f.claims(testTenant))},
 		{name: "v2.0 token", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["iss"] = f.v2Issuer(testTenant); c["ver"] = "2.0" }))},
 		{name: "audience in a list", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["aud"] = []string{"other", testAudience} }))},
 		{name: "no idtyp", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "idtyp") }))},
 		{name: "within leeway after exp", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["exp"] = msiNow.Add(-30 * time.Second).Unix() }))},
-		{name: "wrong audience", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["aud"] = "https://management.azure.com/" })), wantErr: "aud"},
-		{name: "expired", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["exp"] = msiNow.Add(-2 * time.Minute).Unix() })), wantErr: "expired"},
-		{name: "not yet valid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["nbf"] = msiNow.Add(10 * time.Minute).Unix() })), wantErr: "nbf"},
-		{name: "no exp", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "exp") })), wantErr: "no exp"},
+		{name: "wrong audience", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["aud"] = "https://management.azure.com/" })), wantErr: "aud", signed: true},
+		{name: "expired", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["exp"] = msiNow.Add(-2 * time.Minute).Unix() })), wantErr: "expired", signed: true},
+		{name: "not yet valid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["nbf"] = msiNow.Add(10 * time.Minute).Unix() })), wantErr: "nbf", signed: true},
+		{name: "no exp", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "exp") })), wantErr: "no exp", signed: true},
 		{name: "tenant not allowed", token: signMSIToken(t, k1, jose.RS256, "k1", f.claims(otherTenant)), wantErr: "not allowed"},
 		{name: "issuer of another tenant", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["iss"] = f.v1Issuer(otherTenant) })), wantErr: "is not tenant"},
 		{name: "issuer of another host", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["iss"] = "https://evil.example/" + testTenant + "/" })), wantErr: "is not tenant"},
@@ -189,9 +192,9 @@ func TestAzureMSIAttest(t *testing.T) {
 		{name: "no kid", token: signMSIToken(t, k1, jose.RS256, "", f.claims(testTenant)), wantErr: "no kid"},
 		{name: "PS256", token: signMSIToken(t, k1, jose.PS256, "k1", f.claims(testTenant)), wantErr: "parse"},
 		{name: "HS256", token: signMSIToken(t, []byte("0123456789abcdef0123456789abcdef"), jose.HS256, "k1", f.claims(testTenant)), wantErr: "parse"},
-		{name: "no oid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "oid") })), wantErr: "no oid"},
-		{name: "user token (scp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["scp"] = "user_impersonation" })), wantErr: "for a user"},
-		{name: "user token (idtyp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["idtyp"] = "user" })), wantErr: "for a user"},
+		{name: "no oid", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { delete(c, "oid") })), wantErr: "no oid", signed: true},
+		{name: "user token (scp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["scp"] = "user_impersonation" })), wantErr: "for a user", signed: true},
+		{name: "user token (idtyp)", token: signMSIToken(t, k1, jose.RS256, "k1", with(func(c map[string]any) { c["idtyp"] = "user" })), wantErr: "for a user", signed: true},
 		{name: "empty", token: " ", wantErr: "empty"},
 		{name: "oversized", token: strings.Repeat("a", maxAzureTokenLen+1), wantErr: "more than"},
 		{name: "not a jwt", token: "a.b.c", wantErr: "parse"},
@@ -214,6 +217,9 @@ func TestAzureMSIAttest(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+			if got := errors.Is(err, ErrMSITokenUnverified); got == tc.signed {
+				t.Fatalf("errors.Is(err, ErrMSITokenUnverified) = %v for %v", got, err)
 			}
 		})
 	}

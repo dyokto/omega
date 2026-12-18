@@ -65,8 +65,16 @@ func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, err := s.azureMSIAttestor.Attest(r.Context(), req.Token)
 	if err != nil {
-		// As for k8s: a rejected token is a deny; Entra ID being
-		// unreachable is a 502 and not a security event.
+		// A token whose signature never verified is counted, not
+		// audited: the endpoint takes no credential, so anyone could
+		// otherwise grow the audit chain without bound. Any other
+		// rejected token is a deny; Entra ID being unreachable is a 502
+		// and not a security event.
+		if errors.Is(err, attest.ErrMSITokenUnverified) {
+			metrics.AttestUnverified.WithLabelValues("azure_msi").Inc()
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
 		if errors.Is(err, attest.ErrMSITokenRejected) {
 			refuse(http.StatusUnauthorized, err, nil)
 			return
