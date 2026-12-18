@@ -9,15 +9,28 @@ import (
 // with its strings and comments blanked out.
 var directoryRef = regexp.MustCompile(`(^|[^A-Za-z0-9_:])(` + DomainEntityType + `|` + GroupEntityType + `)\s*::`)
 
-// DirectoryReferences lists, sorted, the policy files and stored
-// policies that name a Domain or Group entity. Those entities come from
-// the domain tree and the groups, which `omega server identity` does
-// not have, so such a policy would match nothing there.
-func (e *Engine) DirectoryReferences() []string {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+// LoadDirWithout loads dir like LoadDir, unless one of its policies
+// names a Domain or Group entity: then it returns those file names,
+// sorted, and leaves the engine untouched. The files are read once, so
+// the set that is checked is the set that is installed. `omega server
+// identity` uses it, since it has no domain tree or groups and such a
+// policy would match nothing there.
+func (e *Engine) LoadDirWithout(dir string) (refs []string, err error) {
+	sources, raw, err := readDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if refs := DirectoryReferences(sources); len(refs) > 0 {
+		return refs, nil
+	}
+	return nil, e.LoadSources(sources, raw)
+}
+
+// DirectoryReferences lists, sorted, the names of the Cedar sources that
+// name a Domain or Group entity.
+func DirectoryReferences(sources map[string]string) []string {
 	var names []string
-	for name, src := range e.sources {
+	for name, src := range sources {
 		if directoryRef.MatchString(cedarCode(src)) {
 			names = append(names, name)
 		}

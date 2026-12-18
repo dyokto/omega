@@ -1,6 +1,8 @@
 package policy_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -16,13 +18,34 @@ func TestDirectoryReferences(t *testing.T) {
 		"comment.cedar": "// a Group::\"x\" rule used to live here\npermit(principal, action, resource);",
 		"suffix.cedar":  `permit(principal is MyGroup, action, resource);`,
 	}
-	pdp := policy.New()
-	if err := pdp.LoadSources(sources, nil); err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	got := pdp.DirectoryReferences()
+	got := policy.DirectoryReferences(sources)
 	want := []string{"domain.cedar", "group.cedar", "spaced.cedar"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("DirectoryReferences() = %v, want %v", got, want)
+	}
+}
+
+// The files are read once: what is checked is what gets installed, and a
+// refused directory leaves the engine as it was.
+func TestLoadDirWithout(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("p.cedar", `permit(principal == Spiffe::"spiffe://omega.local/a", action, resource);`)
+	pdp := policy.New()
+	if refs, err := pdp.LoadDirWithout(dir); err != nil || len(refs) != 0 {
+		t.Fatalf("clean dir: refs=%v err=%v", refs, err)
+	}
+	write("deny.cedar", `forbid(principal in Domain::"media", action, resource);`)
+	refs, err := pdp.LoadDirWithout(dir)
+	if err != nil || !slices.Equal(refs, []string{"deny.cedar"}) {
+		t.Fatalf("refs=%v err=%v", refs, err)
+	}
+	if got := pdp.FilePolicies(); len(got) != 1 || got["p.cedar"] == "" {
+		t.Fatalf("a refused directory was installed: %v", got)
 	}
 }

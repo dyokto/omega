@@ -1016,17 +1016,18 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 // loadPolicyDir loads dir into pdp. On `omega server identity`, which has
 // no domain tree and no groups, it refuses a policy set that names a
 // Domain or Group entity: such a rule would match nothing, and a forbid
-// on a domain would be skipped without a word. The check runs on a
-// scratch engine, so a refused set never replaces the one in force.
+// on a domain would be skipped without a word. A refused set never
+// replaces the one in force.
 func loadPolicyDir(pdp *policy.Engine, dir string, role api.Role) error {
 	if role == api.RoleIdentity {
-		scratch := policy.New()
-		if err := scratch.LoadDir(dir); err != nil {
+		refs, err := pdp.LoadDirWithout(dir)
+		if err != nil {
 			return err
 		}
-		if refs := scratch.DirectoryReferences(); len(refs) > 0 {
+		if len(refs) > 0 {
 			return fmt.Errorf("%s name a Domain or Group entity, which `omega server identity` cannot evaluate: it has no domain tree or groups, so such a rule matches nothing. Name SPIFFE IDs instead, or run the combined `omega server` (see docs/server-roles.md)", strings.Join(refs, ", "))
 		}
+		return nil
 	}
 	return pdp.LoadDir(dir)
 }

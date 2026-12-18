@@ -133,7 +133,7 @@ func TestIdentityRoleRefusesDirectoryPolicies(t *testing.T) {
 	if err := loadPolicyDir(pdp, ok, api.RoleIdentity); err == nil {
 		t.Fatal("the reload must be refused")
 	}
-	if got := pdp.DirectoryReferences(); len(got) != 0 {
+	if got := pdp.FilePolicies(); len(got) != 1 || got["p.cedar"] == "" {
 		t.Fatalf("a refused reload replaced the policies in force: %v", got)
 	}
 }
