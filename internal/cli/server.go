@@ -103,6 +103,7 @@ func newServerCommand() *cobra.Command {
 		auditOTLPHeaders           []string
 		oidcIDPs                   []string
 		idJAGIDPs                  []string
+		idJAGClients               []string
 		idJAGMaxAssertionTTL       time.Duration
 		idJAGInsecureClientBinding bool
 		clientCertOptional         bool
@@ -594,6 +595,15 @@ func newServerCommand() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "omega server: oidc idps configured (%d): %s\n", len(names), strings.Join(names, ", "))
 			}
 
+			if len(idJAGClients) > 0 && len(idJAGIDPs) == 0 {
+				return errors.New("id-jag-client: requires at least one --id-jag-idp")
+			}
+			// With a client CA every handshake needs a certificate unless
+			// it is optional, so a private_key_jwt client could never
+			// reach the token endpoint.
+			if len(idJAGClients) > 0 && clientCAFile != "" && !clientCertOptional {
+				return errors.New("id-jag-client: a registered client authenticates without a client certificate; with --client-ca it needs --client-cert-optional")
+			}
 			if len(idJAGIDPs) > 0 {
 				iss := ca.IssuerURL()
 				if iss == "" {
@@ -616,11 +626,24 @@ func newServerCommand() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("id-jag-idp: %w", err)
 				}
+				clients, err := parseIDJAGClientFlags(idJAGClients)
+				if err != nil {
+					return fmt.Errorf("id-jag-client: %w", err)
+				}
+				for _, c := range clients {
+					if !c.SPIFFEID.MemberOf(ca.TrustDomain()) {
+						return fmt.Errorf("id-jag-client: client %q is bound to %q, which is not in trust domain %q", c.ClientID, c.SPIFFEID, ca.TrustDomain())
+					}
+					if c.IDP != "" && !slices.Contains(reg.Names(), c.IDP) {
+						return fmt.Errorf("id-jag-client: client %q names idp %q, which is not an --id-jag-idp (have %s)", c.ClientID, c.IDP, strings.Join(reg.Names(), ", "))
+					}
+				}
 				apiServer = apiServer.WithIDJAG(api.IDJAGConfig{
 					Registry:        reg,
 					MaxAssertionTTL: idJAGMaxAssertionTTL,
 					MTLSClientAuth:  clientCAFile != "",
 					JWTClientAuth:   clientCAFile == "" || clientCertOptional,
+					Clients:         clients,
 				})
 				names := reg.Names()
 				fmt.Fprintf(os.Stderr, "omega server: id-jag idps configured (%d): %s\n", len(names), strings.Join(names, ", "))
@@ -863,6 +886,8 @@ func newServerCommand() *cobra.Command {
 
 	cmd.Flags().StringArrayVar(&idJAGIDPs, "id-jag-idp", nil,
 		"trust an IdP to issue ID-JAGs (Identity Assertion JWT Authorization Grants) for omega (repeatable). Format: 'name=corp,issuer=https://idp.example.com,template=spiffe://<td>/humans/{idp}/{sub}[,resource=<uri>]...'. The optional resource= key (repeatable) lists the resources an ID-JAG from this IdP grants when it carries no resource claim, as Keycloak's never does; without it such an ID-JAG is refused. Enables POST /oauth2/token: a client authenticated by its SPIFFE ID (mTLS X.509-SVID, or a JWT-SVID client_assertion of type jwt-spiffe) presents the ID-JAG as a jwt-bearer assertion and receives an RFC 9068 access token (typ at+jwt) with the user in sub and the client in act and client_id. Requires --issuer-url; the ID-JAG's aud must equal it and its client_id must equal the client's SPIFFE ID. Requires --require-auth (the client binding is its mTLS X.509-SVID) unless --id-jag-insecure-client-binding is set. Every grant is evaluated by Cedar as Action::\"token.id_jag\" (default deny), so --policy-dir needs a permit.")
+	cmd.Flags().StringArrayVar(&idJAGClients, "id-jag-client", nil,
+		"register a standard OAuth client_id for the ID-JAG grant (repeatable). Format: 'client_id=ema-app,spiffe_id=spiffe://<td>/agents/ema-app,jwks_file=./ema-app-jwks.json'. The client has no SPIFFE identity of its own: it authenticates to POST /oauth2/token with private_key_jwt (client_assertion_type jwt-bearer, iss=sub=client_id, aud is the issuer as a string, single-use jti) signed by a key in jwks_file, and the ID-JAG's client_id must equal the registered client_id. The optional idp=<name> limits the client to ID-JAGs from that --id-jag-idp. A key may belong to only one client_id. Omega issues the token for the bound spiffe_id, so policy and audit see that identity. Requires --id-jag-idp; with --client-ca it also requires --client-cert-optional, since the client has no certificate. No client_secret and no dynamic registration.")
 	cmd.Flags().DurationVar(&idJAGMaxAssertionTTL, "id-jag-max-assertion-ttl", api.DefaultIDJAGMaxAssertionTTL,
 		"reject ID-JAGs, and JWT-SVID client assertions, whose exp - iat exceeds this. Issued tokens never outlive the ID-JAG.")
 	cmd.Flags().BoolVar(&idJAGInsecureClientBinding, "id-jag-insecure-client-binding", false,
@@ -1210,6 +1235,71 @@ func parseIDJAGIDPFlags(specs []string, omegaIssuer string) ([]oidcpkg.IDPConfig
 				return nil, fmt.Errorf("idp %q: template must contain {idp} when more than one --id-jag-idp is configured", c.Name)
 			}
 		}
+	}
+	return out, nil
+}
+
+// parseIDJAGClientFlags parses repeated --id-jag-client values (keys
+// client_id, spiffe_id, jwks_file). The JWKS is read from disk at
+// startup: the binding is fixed in configuration, never fetched from
+// the client.
+func parseIDJAGClientFlags(specs []string) ([]api.IDJAGRegisteredClient, error) {
+	out := make([]api.IDJAGRegisteredClient, 0, len(specs))
+	seenClient := map[string]bool{}
+	seenSPIFFE := map[string]bool{}
+	seenThumbprint := map[string]string{}
+	for _, s := range specs {
+		var clientID, spiffeID, jwksFile, idp string
+		seenSpecKey := map[string]bool{}
+		for _, kv := range strings.Split(s, ",") {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("invalid entry %q (expected key=value pairs)", s)
+			}
+			k = strings.TrimSpace(k)
+			if seenSpecKey[k] {
+				return nil, fmt.Errorf("key %q repeated in %q", k, s)
+			}
+			seenSpecKey[k] = true
+			switch k {
+			case "client_id":
+				clientID = strings.TrimSpace(v)
+			case "spiffe_id":
+				spiffeID = strings.TrimSpace(v)
+			case "jwks_file":
+				jwksFile = strings.TrimSpace(v)
+			case "idp":
+				idp = strings.TrimSpace(v)
+			default:
+				return nil, fmt.Errorf("unknown key %q in %q (expected client_id= spiffe_id= jwks_file= idp=)", k, s)
+			}
+		}
+		if jwksFile == "" {
+			return nil, fmt.Errorf("client %q: jwks_file is required", clientID)
+		}
+		raw, err := os.ReadFile(jwksFile) // #nosec G304 -- operator-configured path
+		if err != nil {
+			return nil, fmt.Errorf("client %q: read jwks_file: %w", clientID, err)
+		}
+		c, err := api.NewIDJAGRegisteredClientForIDP(clientID, spiffeID, idp, raw)
+		if err != nil {
+			return nil, err
+		}
+		if seenClient[c.ClientID] {
+			return nil, fmt.Errorf("client_id %q is registered more than once", c.ClientID)
+		}
+		if seenSPIFFE[c.SPIFFEID.String()] {
+			return nil, fmt.Errorf("spiffe_id %q is bound to more than one client_id", c.SPIFFEID)
+		}
+		for _, tp := range c.KeyThumbprints() {
+			if other, dup := seenThumbprint[tp]; dup {
+				return nil, fmt.Errorf("client_ids %q and %q share a key (thumbprint %s)", other, c.ClientID, tp)
+			}
+			seenThumbprint[tp] = c.ClientID
+		}
+		seenClient[c.ClientID] = true
+		seenSPIFFE[c.SPIFFEID.String()] = true
+		out = append(out, c)
 	}
 	return out, nil
 }
