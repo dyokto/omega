@@ -120,7 +120,10 @@ func (s *serverTLS) config() *tls.Config {
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			return &s.cert, nil
+			// A copy: reload replaces s.cert while a handshake may still
+			// be reading the one returned here.
+			c := s.cert
+			return &c, nil
 		},
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			cert, pool := s.current()

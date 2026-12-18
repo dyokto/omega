@@ -420,3 +420,39 @@ func TestServerTLSOlderBundleReadDoesNotWin(t *testing.T) {
 		t.Fatal("the bundle read before the retire replaced the one read after it: the retired CA is trusted again")
 	}
 }
+
+// A certificate returned by GetCertificate stays as it was while SIGHUP
+// reloads the keypair (run with -race).
+func TestServerTLSGetCertificateDuringReload(t *testing.T) {
+	r := newRotatingCA(t)
+	certPath, keyPath, caPath := r.writeServerFiles(t.TempDir(), r.ca.BundlePEM())
+	st, err := buildServerTLS(certPath, keyPath, caPath, false, r.ca.BundlePEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getCert := st.config().GetCertificate
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			if err := st.reload(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		c, err := getCert(&tls.ClientHelloInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Certificate) == 0 || c.PrivateKey == nil {
+			t.Fatal("GetCertificate returned an empty certificate")
+		}
+	}
+}
