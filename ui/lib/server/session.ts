@@ -287,7 +287,13 @@ async function renew(cfg: AuthConfig, s: Session): Promise<Session | undefined> 
         Object.assign(s, ex, { name: displayName(fresh.claims) });
         return s;
       } catch (err) {
-        if (err instanceof ExchangeError && err.status >= 400 && err.status < 500) {
+        if (
+          err instanceof ExchangeError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 408 &&
+          err.status !== 429
+        ) {
           // omega refused the person: do not ask the IdP again.
           s.refreshToken = undefined;
         } else {

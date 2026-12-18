@@ -363,7 +363,10 @@ func isHTTPS(raw string) bool {
 
 const jwksRefreshCooldown = 30 * time.Second
 
-var errJWKSURIMoved = errors.New("oidc: jwks uri changed during refresh")
+var (
+	errJWKSURIMoved = errors.New("oidc: jwks uri changed during refresh")
+	errJWKSCooldown = errors.New("oidc: jwks refresh cooldown in effect")
+)
 
 // refreshJWKS fetches the key set, once more if discovery moved it
 // while the first fetch was in flight.
@@ -379,7 +382,7 @@ func (c *idpClient) fetchJWKS(ctx context.Context) error {
 	c.mu.Lock()
 	if !c.lastRefresh.IsZero() && c.now().Sub(c.lastRefresh) < jwksRefreshCooldown {
 		c.mu.Unlock()
-		return errors.New("oidc: jwks refresh cooldown in effect")
+		return errJWKSCooldown
 	}
 	uri := c.jwksURI
 	c.mu.Unlock()
@@ -478,10 +481,14 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 		if err := c.ensureDiscovery(ctx, true); err != nil {
 			return nil, err
 		}
-		if err := c.refreshJWKS(ctx); err != nil && !strings.Contains(err.Error(), "cooldown") {
+		if err := c.refreshJWKS(ctx); err != nil && !errors.Is(err, errJWKSCooldown) {
 			return nil, err
 		}
 		jwks = c.jwksSnapshot()
+	}
+	if jwks == nil {
+		// Discovery moved the keys and fetching the new set failed.
+		return nil, fmt.Errorf("oidc: idp %q: no key set available", c.cfg.Name)
 	}
 	// One Claims call, two destinations: go-jose verifies the
 	// signature once and unmarshals into every dest. Calling twice
