@@ -1,0 +1,131 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+
+	"github.com/dyokto/omega/internal/server/attest"
+	"github.com/dyokto/omega/internal/server/metrics"
+	"github.com/dyokto/omega/internal/server/storage"
+)
+
+// WithAzureMSIAttestor wires the Azure managed-identity attestor and the
+// SPIFFE ID template rendered from a verified token. A nil attestor or
+// an empty template leaves `POST /v1/attest/azure-msi` disabled (404).
+func (s *Server) WithAzureMSIAttestor(a *attest.AzureMSIAttestor, template string) *Server {
+	s.azureMSIAttestor = a
+	s.azureMSITemplate = template
+	return s
+}
+
+// AzureMSIAttestRequest is the request body for POST
+// /v1/attest/azure-msi. Token is a Microsoft Entra ID access token the
+// managed identity obtained for omega's audience.
+type AzureMSIAttestRequest struct {
+	Token string `json:"token"`
+	CSR   string `json:"csr"`
+}
+
+// AzureMSIAttestResponse mirrors K8sAttestResponse.
+type AzureMSIAttestResponse struct {
+	SPIFFEID  string    `json:"spiffe_id"`
+	SVID      string    `json:"svid"`
+	Bundle    string    `json:"bundle"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
+	if s.azureMSIAttestor == nil || s.azureMSITemplate == "" {
+		writeErr(w, http.StatusNotFound, errors.New("azure msi attestation is not configured on this server (start omega server with --azure-msi-attest, --azure-msi-tenant and --azure-msi-audience)"))
+		return
+	}
+	var req AzureMSIAttestRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	// refuse audits a failed enrollment as a deny: 401 for the token,
+	// 400 for a verified token that cannot be issued for (template,
+	// trust domain, CSR), 502 for the CA.
+	refuse := func(status int, err error, claims *attest.AzureMSIClaims) {
+		payload := map[string]any{"error": err.Error(), "status": status}
+		if claims != nil {
+			payload["tenant_id"] = claims.TenantID
+			payload["object_id"] = claims.ObjectID
+		}
+		// The row is written even if the client has gone, as for the ok row.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		s.audit(ctx, storage.AuditEvent{Kind: "attest.azure_msi", Decision: "deny", Payload: mustJSON(payload)})
+		writeErr(w, status, err)
+	}
+	claims, err := s.azureMSIAttestor.Attest(r.Context(), req.Token)
+	if err != nil {
+		// As for k8s: a rejected token is a deny; Entra ID being
+		// unreachable is a 502 and not a security event.
+		if errors.Is(err, attest.ErrMSITokenRejected) {
+			refuse(http.StatusUnauthorized, err, nil)
+			return
+		}
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	idStr, err := attest.RenderAzureMSISPIFFEID(s.azureMSITemplate, claims)
+	if err != nil {
+		refuse(http.StatusBadRequest, err, claims)
+		return
+	}
+	id, err := spiffeid.FromString(idStr)
+	if err != nil {
+		refuse(http.StatusBadRequest, fmt.Errorf("rendered spiffe id %q invalid: %w", idStr, err), claims)
+		return
+	}
+	if !id.MemberOf(s.ca.TrustDomain()) {
+		refuse(http.StatusBadRequest,
+			fmt.Errorf("rendered spiffe id %q is not in trust domain %q (check --azure-msi-svid-template)", id, s.ca.TrustDomain()), claims)
+		return
+	}
+	csr, err := parseAttestCSR(req.CSR)
+	if err != nil {
+		refuse(http.StatusBadRequest, err, claims)
+		return
+	}
+	svid, err := s.ca.IssueSVID(id, csr)
+	if err != nil {
+		// The CSR was already checked, so this is the CA.
+		refuse(http.StatusBadGateway, fmt.Errorf("issue svid: %w", err), claims)
+		return
+	}
+	metrics.SVIDIssued.WithLabelValues("x509").Inc()
+	// An enrollment is not handed out without its audit record. The SVID
+	// is already signed, so the record is written even if the client has
+	// gone.
+	finish, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	if err := s.appendAudit(finish, storage.AuditEvent{
+		Kind:     "attest.azure_msi",
+		Subject:  id.String(),
+		Decision: "ok",
+		Payload: mustJSON(map[string]any{
+			"tenant_id":   claims.TenantID,
+			"object_id":   claims.ObjectID,
+			"resource_id": claims.ResourceID,
+			"issuer":      claims.Issuer,
+			"audiences":   claims.Audience,
+			"not_after":   svid.NotAfter,
+		}),
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("audit: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, AzureMSIAttestResponse{
+		SPIFFEID:  id.String(),
+		SVID:      string(svid.CertPEM),
+		Bundle:    string(svid.BundlePEM),
+		ExpiresAt: svid.NotAfter,
+	})
+}

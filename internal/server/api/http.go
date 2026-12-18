@@ -62,6 +62,8 @@ type Server struct {
 	joinTokenPrefixes     []string
 	awsIIDAttestor        *attest.AWSIIDAttestor
 	awsIIDTemplate        string
+	azureMSIAttestor      *attest.AzureMSIAttestor
+	azureMSITemplate      string
 	oidc                  *oidc.Registry
 	idJAG                 *oidc.Registry
 	idJAGMaxAssertionTTL  time.Duration
@@ -355,8 +357,9 @@ func (s *Server) Handler() http.Handler {
 	if s.role&RoleIdentity != 0 {
 		handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
 		// The attestation enrollment paths (POST /v1/attest/k8s,
-		// POST /v1/attest/aws-iid, POST /v1/attest/join-token and
-		// POST /v1/oidc/exchange) carry their own platform-rooted,
+		// POST /v1/attest/aws-iid, POST /v1/attest/azure-msi,
+		// POST /v1/attest/join-token and POST /v1/oidc/exchange) carry
+		// their own platform-rooted,
 		// server-issued or external-IdP proof and are how a workload
 		// obtains its *first* SVID, so they are gated by the leader check
 		// only, not by requireSPIFFEAuth -
@@ -366,6 +369,7 @@ func (s *Server) Handler() http.Handler {
 		handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
 		handle("POST /v1/attest/aws-iid", issuingOnly(leaderOnly(s.attestAWSIID)))
 		handle("POST /v1/attest/join-token", issuingOnly(leaderOnly(s.attestJoinToken)))
+		handle("POST /v1/attest/azure-msi", issuingOnly(leaderOnly(s.attestAzureMSI)))
 		// A join token is worth an SVID, so creating one is an issuance-side
 		// write: only a --domain-root-admin may under --require-auth.
 		handle("POST /v1/join-tokens", issuingOnly(gated(s.createJoinToken)))

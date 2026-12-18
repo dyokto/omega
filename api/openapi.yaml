@@ -630,6 +630,63 @@ paths:
         "503":
           $ref: "#/components/responses/NotLeader"
 
+  /v1/attest/azure-msi:
+    post:
+      tags: [attest, leader-only]
+      operationId: attestAzureMSI
+      summary: Attest an Azure managed identity access token and issue an X.509-SVID.
+      description: |
+        The workload presents (1) a Microsoft Entra ID access token
+        its managed identity obtained for omega's audience and (2) a
+        PEM CSR. The server validates the token against the v1.0 and
+        v2.0 OpenID Connect metadata of the configured tenants
+        (`--azure-msi-tenant`): exact `iss`, RS256 signature, `tid`,
+        `exp`, and `aud` in `--azure-msi-audience`. Tokens issued for
+        a user (`scp`, or `idtyp` other than `app`) are refused. The
+        SPIFFE ID comes from `--azure-msi-svid-template`.
+
+        Returns `404 Not Found` when the server was started without
+        `--azure-msi-attest`, `401 Unauthorized` when the token is
+        rejected, and `502 Bad Gateway` when Entra ID cannot be
+        reached.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AzureMSIAttestRequest"
+      responses:
+        "200":
+          description: Issued SVID + derived SPIFFE ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AzureMSIAttestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: The token was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: Entra ID metadata or keys could not be fetched, or the CA failed to sign.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The enrollment could not be recorded in the audit log; no SVID was returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/NotLeader"
+
   /v1/svid:
     post:
       tags: [svid, leader-only]
@@ -2674,6 +2731,38 @@ components:
           description: |
             SPIFFE ID rendered from the server's
             `--aws-iid-svid-template` against the verified document.
+        svid:
+          type: string
+          description: PEM-encoded leaf certificate.
+        bundle:
+          type: string
+          description: PEM-encoded trust anchor bundle.
+        expires_at:
+          type: string
+          format: date-time
+
+    AzureMSIAttestRequest:
+      type: object
+      additionalProperties: false
+      required: [token, csr]
+      properties:
+        token:
+          type: string
+          description: Microsoft Entra ID access token issued to the managed identity for omega's audience.
+        csr:
+          type: string
+          description: PEM-encoded x509 `CERTIFICATE REQUEST`.
+
+    AzureMSIAttestResponse:
+      type: object
+      additionalProperties: false
+      required: [spiffe_id, svid, bundle, expires_at]
+      properties:
+        spiffe_id:
+          type: string
+          description: |
+            SPIFFE ID rendered from the server's
+            `--azure-msi-svid-template` against the validated token.
         svid:
           type: string
           description: PEM-encoded leaf certificate.
