@@ -262,6 +262,19 @@ func (s *Store) lockDomain(ctx context.Context, tx *sql.Tx, name, lock string) e
 	return err
 }
 
+// IsDomainAdmin reports whether principal administers any domain.
+func (s *Store) IsDomainAdmin(ctx context.Context, principal string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM domain_admins WHERE principal = ? LIMIT 1`), principal).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query domain admins: %w", err)
+	}
+	return true, nil
+}
+
 // AdminsOf returns the admins of each named domain in one query.
 func (s *Store) AdminsOf(ctx context.Context, names []string) (map[string][]string, error) {
 	out := map[string][]string{}

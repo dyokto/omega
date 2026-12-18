@@ -568,6 +568,65 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+
+  /v1/attest/aws-iid:
+    post:
+      tags: [attest, leader-only]
+      operationId: attestAWSIID
+      summary: Attest an EC2 instance identity document and issue an X.509-SVID.
+      description: |
+        The instance presents (1) the RSA-2048 PKCS #7 signature of
+        its instance identity document, as IMDS returns it from
+        `/latest/dynamic/instance-identity/rsa2048`, and (2) a PEM
+        CSR. The server verifies the signature against the
+        `--aws-iid-cert` certificate for the document's region,
+        checks the account against `--aws-iid-account` and the
+        `pendingTime` against `--aws-iid-max-age`, records the
+        instance and `pendingTime`, derives the SPIFFE ID from
+        `--aws-iid-svid-template`, then signs the CSR like the
+        regular `/v1/svid` path. omega makes no call to AWS.
+
+        Each document enrolls once: one whose `pendingTime` is not
+        later than the last accepted for the instance is refused.
+
+        Returns `404 Not Found` when the server was started without
+        `--aws-iid-attest`. Returns `401 Unauthorized` when the
+        document is rejected or was already used.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AWSIIDAttestRequest"
+      responses:
+        "200":
+          description: Issued SVID + derived SPIFFE ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AWSIIDAttestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: The document was rejected or already used.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: The CA failed to sign; the document was not spent and can be sent again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: The enrollment could not be recorded in the audit log; no SVID was returned and the document was not spent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/NotLeader"
 
@@ -576,6 +635,11 @@ paths:
       tags: [svid, leader-only]
       operationId: issueSVID
       summary: Issue an X.509-SVID from a CSR.
+      description: |
+        Under `--require-auth` a caller may obtain its own identity, and a
+        node agent listed with `--agent-scope` may obtain the identities
+        in its scope (ADR 0032). Any other request is refused with 403
+        and audited with the caller as actor.
       requestBody:
         required: true
         content:
@@ -591,6 +655,8 @@ paths:
                 $ref: "#/components/schemas/IssueSVIDResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/NotLeader"
 
@@ -603,7 +669,7 @@ paths:
         `bind_cert_thumbprint`, when set, embeds an RFC 8705
         `cnf.x5t#S256` claim that binds the issued JWT-SVID to the
         SHA-256 thumbprint of the client X.509-SVID (base64url, no
-        padding).
+        padding). The caller is checked as for `POST /v1/svid`.
       requestBody:
         required: true
         content:
@@ -619,6 +685,8 @@ paths:
                 $ref: "#/components/schemas/IssueJWTSVIDResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/NotLeader"
 
@@ -2570,6 +2638,42 @@ components:
         spiffe_id:
           type: string
           description: The SPIFFE ID the token was created for.
+        svid:
+          type: string
+          description: PEM-encoded leaf certificate.
+        bundle:
+          type: string
+          description: PEM-encoded trust anchor bundle.
+        expires_at:
+          type: string
+          format: date-time
+
+    AWSIIDAttestRequest:
+      type: object
+      additionalProperties: false
+      required: [rsa2048, csr]
+      properties:
+        rsa2048:
+          type: string
+          description: |
+            Base64 PKCS #7 signed data from IMDS
+            `/latest/dynamic/instance-identity/rsa2048`; the
+            `-----BEGIN PKCS7-----` armor is optional. The instance
+            identity document is its content.
+        csr:
+          type: string
+          description: PEM-encoded x509 `CERTIFICATE REQUEST`.
+
+    AWSIIDAttestResponse:
+      type: object
+      additionalProperties: false
+      required: [spiffe_id, svid, bundle, expires_at]
+      properties:
+        spiffe_id:
+          type: string
+          description: |
+            SPIFFE ID rendered from the server's
+            `--aws-iid-svid-template` against the verified document.
         svid:
           type: string
           description: PEM-encoded leaf certificate.

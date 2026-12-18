@@ -52,6 +52,9 @@ spec:
             {{- if and $role .Values.server.uiProxy.proxies }}
             {{- fail "server.uiProxy needs both roles in one server; leave server.role empty" }}
             {{- end }}
+            {{- if and $role .Values.server.agentScopes }}
+            {{- fail "server.agentScopes needs both roles in one server; leave server.role empty" }}
+            {{- end }}
             {{- if $role }}
             - {{ $role }}
             {{- end }}
@@ -82,7 +85,13 @@ spec:
             - --join-token-id-prefix={{ . }}
             {{- end }}
             {{- range .Values.server.decisionRecorders }}
-            - --decision-recorder={{ . }}
+            - {{ printf "--decision-recorder=%s" . | quote }}
+            {{- end }}
+            {{- range .Values.server.agentScopes }}
+            {{- if not (and .agent .ids) }}
+            {{- fail "each server.agentScopes entry needs agent and ids" }}
+            {{- end }}
+            - {{ printf "--agent-scope=agent=%s,ids=%s" .agent .ids | quote }}
             {{- end }}
             {{- if .Values.server.policyBundleSigningKeySecret }}
             - --policy-bundle-signing-key=/etc/omega/bundle-signing/bundle.key

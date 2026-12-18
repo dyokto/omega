@@ -40,6 +40,11 @@ var (
 		Help: "Total SVIDs issued, by kind (x509 / jwt).",
 	}, []string{"kind"})
 
+	SVIDIssueRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "omega_svid_issue_refused_total",
+		Help: "SVID requests under --require-auth refused because the caller may not obtain the requested identity, by reason (not-agent, agent-identity, privileged, out-of-scope, error).",
+	}, []string{"reason"})
+
 	Decisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "omega_access_decisions_total",
 		Help: "Total AuthZEN access decisions, by decision (allow / deny).",
@@ -76,6 +81,11 @@ var (
 		Help: "Refused Omega-User-Token requests left off the audit chain: held back by the once-a-minute refusal limit, or their row could not be written.",
 	})
 
+	AttestRefusalsUnaudited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "omega_attest_refusals_unaudited_total",
+		Help: "Attestation refusals left off the audit chain, by kind: not from an allowed account or tenant, or held back by the once-a-minute limit per instance or identity.",
+	}, []string{"kind"})
+
 	DomainsCreated = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "omega_domains_created_total",
 		Help: "Total domains created via the admin API.",
@@ -105,8 +115,8 @@ var (
 func init() {
 	Registry.MustRegister(
 		BuildInfo, HTTPRequests, HTTPLatency,
-		SVIDIssued, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
-		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed,
+		SVIDIssued, SVIDIssueRefused, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
+		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed, AttestRefusalsUnaudited,
 		FederationFetches, FederationPeerEndpoint, FederationPeerLastSuccess, FederationPeerStale,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),

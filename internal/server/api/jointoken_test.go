@@ -69,21 +69,6 @@ func createJoinToken(t *testing.T, c *http.Client, base string, req api.CreateJo
 	return out
 }
 
-func auditDecisions(t *testing.T, store *storage.Store, kind string) []string {
-	t.Helper()
-	events, err := store.ListAudit(t.Context(), 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, ev := range events {
-		if ev.Kind == kind {
-			out = append(out, ev.Decision)
-		}
-	}
-	return out
-}
-
 func TestJoinTokenIssuesOnceForItsSPIFFEID(t *testing.T) {
 	srv, _, store := newJoinTokenServer(t)
 	c := srv.Client()

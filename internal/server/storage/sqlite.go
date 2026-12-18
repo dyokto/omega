@@ -229,6 +229,7 @@ func (s *Store) schemaDDL() []string {
 			   principal  TEXT NOT NULL,
 			   PRIMARY KEY (domain, principal)
 			 )`,
+			`CREATE INDEX IF NOT EXISTS idx_domain_admins_principal ON domain_admins(principal)`,
 			`CREATE TABLE IF NOT EXISTS audit_log (
 			   seq        BIGSERIAL PRIMARY KEY,
 			   ts         BIGINT  NOT NULL,
@@ -269,6 +270,13 @@ func (s *Store) schemaDDL() []string {
 			   seq          BIGINT NOT NULL,
 			   digest       TEXT   NOT NULL,
 			   updated_at   BIGINT NOT NULL
+			 )`,
+			`CREATE TABLE IF NOT EXISTS attested_nodes (
+			   kind        TEXT   NOT NULL,
+			   node        TEXT   NOT NULL,
+			   generation  BIGINT NOT NULL,
+			   attested_at BIGINT NOT NULL,
+			   PRIMARY KEY (kind, node)
 			 )`,
 			`CREATE TABLE IF NOT EXISTS policies (
 			   id         TEXT   PRIMARY KEY,
@@ -355,6 +363,7 @@ func (s *Store) schemaDDL() []string {
 		   principal  TEXT NOT NULL,
 		   PRIMARY KEY (domain, principal)
 		 )`,
+		`CREATE INDEX IF NOT EXISTS idx_domain_admins_principal ON domain_admins(principal)`,
 		`CREATE TABLE IF NOT EXISTS audit_log (
 		   seq        INTEGER PRIMARY KEY AUTOINCREMENT,
 		   ts         INTEGER NOT NULL,
@@ -395,6 +404,13 @@ func (s *Store) schemaDDL() []string {
 		   seq          INTEGER NOT NULL,
 		   digest       TEXT    NOT NULL,
 		   updated_at   INTEGER NOT NULL
+		 )`,
+		`CREATE TABLE IF NOT EXISTS attested_nodes (
+		   kind        TEXT    NOT NULL,
+		   node        TEXT    NOT NULL,
+		   generation  INTEGER NOT NULL,
+		   attested_at INTEGER NOT NULL,
+		   PRIMARY KEY (kind, node)
 		 )`,
 		`CREATE TABLE IF NOT EXISTS policies (
 		   id         TEXT    PRIMARY KEY,

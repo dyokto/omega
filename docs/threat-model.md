@@ -145,19 +145,38 @@ open CA. This is the threat the startup warning names.
 
 - Mitigation: `--require-auth` binds every write / PDP / issuance
   endpoint to the caller's verified SPIFFE client SVID and refuses to
-  mint an SVID for a different identity (self-renewal only). It
+  mint an SVID for a different identity, apart from a node agent
+  listed with `--agent-scope`, which may obtain the identities in its
+  scope ([ADR 0032](adr/0032-agent-scoped-workload-issuance.md)). It
   requires `--client-ca`, so the caller is authenticated by mutual TLS
   before the binding is applied. Enrollment paths that must stay open
   to unauthenticated callers are attested instead: `POST
   /v1/attest/k8s` verifies a projected ServiceAccount token against
   the Kubernetes `TokenReview` API and derives the SPIFFE ID from the
-  verified claims rather than from the request, and `POST
-  /v1/attest/join-token` redeems a single-use token that only a
+  verified claims rather than from the request. `POST
+  /v1/attest/aws-iid` does the same with an EC2 instance identity
+  document, verified against AWS's RSA-2048 certificate for its
+  region; because the document does not expire, each one enrolls
+  once (the instance's latest `pendingTime` is recorded), so a copied
+  document cannot mint a second SVID
+  ([ADR 0029](adr/0029-server-side-aws-instance-identity-attestation.md)).
+  The document is not bound to the CSR key, so before the instance
+  enrolls, anything that can read its metadata service (another
+  process, or an SSRF that reaches IMDS) can enroll first with its own
+  key and lock the real agent out until a stop and start; require
+  IMDSv2 with a hop limit of 1 and see
+  [docs/attest-aws-iid.md](attest-aws-iid.md#limits).
+  `POST /v1/attest/join-token` redeems a single-use token that only a
   `--domain-root-admin` can create, for a SPIFFE ID under
   `--join-token-id-prefix` that is not a root admin or `--ui-proxy`
-  ([ADR 0027](adr/0027-join-token-attestor.md)). Refusals on these
-  enrolment paths are recorded at most once a minute per kind, so an
-  unauthenticated caller cannot grow the audit chain at will. A stored
+  ([ADR 0027](adr/0027-join-token-attestor.md)). Refusals on the k8s,
+  OIDC exchange and join token paths are recorded at most once a minute
+  per kind, so an unauthenticated caller cannot grow the audit chain at
+  will. Those deny rows are therefore a sample, not a record of every
+  attempt: a row carries its own attempt's error and a count of the
+  ones suppressed before it, and a real forged-token attempt can hide
+  behind a burst of junk. The server logs every suppressed refusal with
+  its error at `WARN`; keep those logs if you need the full record. A stored
   join token is protected against a database writer only with
   `--audit-hmac-key-file`; without it a written row is redeemable (T2).
 - Residual risk: **`--require-auth` defaults to false**, which
@@ -169,9 +188,24 @@ open CA. This is the threat the startup warning names.
   token is a bearer credential until it is redeemed or expires (at
   most 24 hours, 10 minutes by default): whoever presents it first
   gets its identity.
+- Residual risk with `--agent-scope`: an agent whose key is stolen
+  yields every identity in its scope, including IDs no workload holds,
+  since the server keeps no list of workloads. Agent identities,
+  `--domain-root-admin`, `--ui-proxy`, `--decision-recorder` and
+  domain admins are never issued this way, and only a root admin may
+  make an ID in a scope a domain admin. A scoped SVID is returned only
+  after its audit row is written, with the agent as actor; refusals
+  are audited at most once a minute per caller, reason and route, with
+  a count of the ones in between, except that each agent or privileged
+  identity an agent asks for gets its own row. Keep scopes narrow, per node where
+  workloads are per node.
+- Residual risk: successful issuance is not rate-limited. A caller can
+  renew its own identity, and an agent can request identities in its
+  scope, as often as it likes; each issuance costs a signature and an
+  audit row.
 - Out-of-tree mitigation: restrict who can reach `--http-addr` at the
   network layer (NetworkPolicy, security group, mesh authorization).
-- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/join-token` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
+- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid`, `POST /v1/attest/join-token` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
 
 ### S4: Obtaining another workload's identity through the SPIFFE CSI driver
 
@@ -185,7 +219,7 @@ With the chart's `csi.enabled`, any pod that can mount a `csi.spiffe.io` volume 
 With `omega agent --k8s-workload-attestor`, a process on the node tries to be attested as a pod it is not: by reusing another process's PID, by running in a pod's cgroup outside its container, or by making the agent believe the wrong pod spec.
 
 - Mitigation: the PID comes from the kernel (`SO_PEERCRED`), its cgroup from procfs, and a process in a pod's cgroup but in no container, or under the kubelet's `kubepods` tree or in a container in an unknown layout, is refused rather than handed to the UID mapping. A static pod's mirror annotation only nominates candidates: the pod whose status lists the container wins, and two that both list it are refused. The pod is listed with the field selector `spec.nodeName` and each result is re-checked against the agent's node, and its container must appear in the pod's status. The PID's start time must be the same before and after the lookup, also when the answer is a host process. The agent's own service account holds `list` on pods only, not `nodes/proxy` ([ADR 0020](adr/0020-agent-side-kubernetes-workload-attestor.md)).
-- Residual risk: PID reuse between the peer's `connect` and the agent's first read of `/proc` is not closed (no pidfd), so a peer that hands its socket to another process and exits can, if the target is then given its PID, be attested as the target. The agent needs `hostPID` and can read every pod spec in the cluster, so its compromise discloses more than a UID-only agent's. It trusts kube-apiserver's answer for the pod's namespace and service account. Issuance for an attested pod goes through `POST /v1/svid`, which is open only without `--require-auth` (S3); the attestor is for development and evaluation, not a production substitute for SPIRE's Kubernetes workload attestor.
+- Residual risk: PID reuse between the peer's `connect` and the agent's first read of `/proc` is not closed (no pidfd), so a peer that hands its socket to another process and exits can, if the target is then given its PID, be attested as the target. The agent needs `hostPID` and can read every pod spec in the cluster, so its compromise discloses more than a UID-only agent's. It trusts kube-apiserver's answer for the pod's namespace and service account. Issuance for an attested pod goes through `POST /v1/svid`: open without `--require-auth`, and under it limited to the agent's `--agent-scope` (S3, [ADR 0032](adr/0032-agent-scoped-workload-issuance.md)), so a compromised agent can obtain every pod identity in that scope; the attestor is for development and evaluation, not a production substitute for SPIRE's Kubernetes workload attestor.
 
 ### T1: Tampering with the audit log
 

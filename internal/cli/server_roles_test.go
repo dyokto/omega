@@ -50,10 +50,10 @@ func TestServerRoleFlagsPartitionTheCombinedSet(t *testing.T) {
 	if !slices.Contains(ident, "domain-root-admin") || !slices.Contains(pol, "domain-root-admin") {
 		t.Error("--domain-root-admin creates join tokens on the identity role and administers domains on the policy role, so both need it")
 	}
-	union = append(union, "ui-proxy", "ui-proxy-audience", "ui-proxy-max-token-ttl")
+	union = append(union, "ui-proxy", "ui-proxy-audience", "ui-proxy-max-token-ttl", "agent-scope")
 	slices.Sort(union)
 	if !slices.Equal(all, union) {
-		t.Fatalf("combined flags %v\n!= identity + policy + ui-proxy %v", all, union)
+		t.Fatalf("combined flags %v\n!= identity + policy + ui-proxy + agent-scope %v", all, union)
 	}
 	for _, n := range []string{"ca-backend", "identity-source", "federate-with", "oidc-idp", "id-jag-idp", "k8s-attest", "token-exchange-audience", "join-token-id-prefix"} {
 		if slices.Contains(pol, n) {
@@ -77,6 +77,7 @@ func TestServerRoleCommands(t *testing.T) {
 		{"policy role has no UI proxy", []string{"policy", "--ui-proxy", "spiffe://omega.local/ui"}, "unknown flag: --ui-proxy"},
 		{"identity role has no SCIM", []string{"identity", "--scim-idp", "name=corp"}, "unknown flag: --scim-idp"},
 		{"identity role has no UI proxy", []string{"identity", "--ui-proxy", "spiffe://omega.local/ui"}, "unknown flag: --ui-proxy"},
+		{"identity role has no agent scope", []string{"identity", "--agent-scope", "agent=spiffe://omega.local/nodes/,ids=spiffe://omega.local/k8s/"}, "unknown flag: --agent-scope"},
 		{"unknown role", []string{"polcy"}, "unknown command"},
 		{"policy role checks the trust domain", []string{"policy", "--trust-domain", "Not A Domain"}, "trust domain"},
 		{"policy role checks the public URL", []string{"policy", "--issuer-url", "http://pdp.example.com"}, "https"},

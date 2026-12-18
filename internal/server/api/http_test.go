@@ -87,7 +87,7 @@ func TestSpireUpstreamDisablesIssuance(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	// Issuance routes report 501 in spire-upstream mode.
-	for _, path := range []string{"/v1/svid", "/v1/svid/jwt", "/v1/attest/k8s", "/v1/attest/join-token", "/v1/join-tokens", "/v1/token/exchange", "/v1/oidc/exchange"} {
+	for _, path := range []string{"/v1/svid", "/v1/svid/jwt", "/v1/attest/k8s", "/v1/attest/aws-iid", "/v1/attest/join-token", "/v1/join-tokens", "/v1/token/exchange", "/v1/oidc/exchange"} {
 		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatalf("post %s: %v", path, err)
@@ -977,6 +977,7 @@ func TestHTTPLeaderGate(t *testing.T) {
 		{"POST", "/access/v1/evaluations", `{"subject":{"type":"Spiffe","id":"spiffe://omega.local/x"},"action":{"name":"GET"},"evaluations":[{"resource":{"type":"HttpPath","id":"/a"}}]}`},
 		{"POST", "/v1/svid/jwt", `{"spiffe_id":"spiffe://omega.local/x","audience":["a"]}`},
 		{"POST", "/v1/attest/k8s", `{"token":"x","csr":""}`},
+		{"POST", "/v1/attest/aws-iid", `{"rsa2048":"x","csr":""}`},
 		{"POST", "/v1/oidc/exchange", `{"idp":"x","id_token":"y","audience":["z"]}`},
 	}
 	for _, tc := range cases {
