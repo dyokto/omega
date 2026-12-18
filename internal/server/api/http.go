@@ -72,6 +72,9 @@ type Server struct {
 	bundleSigningKey      *ecdsa.PrivateKey
 	// auditFault, set only by tests, makes appendAudit fail.
 	auditFault func(storage.AuditEvent) error
+	// beforeScopedReturn, set only by tests, runs between signing an
+	// agent's SVID and the last domain-admin check before it is returned.
+	beforeScopedReturn func()
 	// refreshFault, set only by tests, makes RefreshDirectory fail.
 	refreshFault func() error
 	// scimFault, set only by tests, fails a SCIM change before commit.
@@ -80,6 +83,7 @@ type Server struct {
 	spiffeBundleRefreshHint time.Duration
 	bundleSequence          identity.BundleSequencer
 	requireAuth             bool
+	agentScopes             []AgentScope
 	uiProxy                 UIProxyConfig
 	refusals                *refusalLimiter
 	entityStoreSearch       bool
@@ -434,7 +438,8 @@ func (s *Server) issueJWTSVID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("spiffe_id: %w", err))
 		return
 	}
-	if !s.authorizeIssuance(w, r, id.String()) {
+	scope, ok := s.authorizeIssuance(w, r, "svid.issue.jwt", id.String())
+	if !ok {
 		return
 	}
 	if len(req.Audience) == 0 {
@@ -475,12 +480,18 @@ func (s *Server) issueJWTSVID(w http.ResponseWriter, r *http.Request) {
 	if req.BindCertThumbprint != "" {
 		auditPayload["cnf_x5t_s256"] = req.BindCertThumbprint
 	}
-	s.audit(r.Context(), storage.AuditEvent{
+	if scope != "" {
+		auditPayload["agent_scope"] = scope
+	}
+	if !s.auditIssuance(w, r, scope, storage.AuditEvent{
 		Kind:     "svid.issue.jwt",
+		Actor:    CallerSPIFFEID(r.Context()),
 		Subject:  svid.SPIFFEID,
 		Decision: "ok",
 		Payload:  mustJSON(auditPayload),
-	})
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, IssueJWTSVIDResponse{
 		Token:     svid.Token,
 		SPIFFEID:  svid.SPIFFEID,
@@ -737,7 +748,8 @@ func (s *Server) issueSVID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("spiffe_id: %w", err))
 		return
 	}
-	if !s.authorizeIssuance(w, r, id.String()) {
+	scope, ok := s.authorizeIssuance(w, r, "svid.issue.x509", id.String())
+	if !ok {
 		return
 	}
 	block, _ := pem.Decode([]byte(req.CSR))
@@ -768,15 +780,22 @@ func (s *Server) issueSVID(w http.ResponseWriter, r *http.Request) {
 	issueSpan.SetAttributes(attribute.String("svid.not_after", svid.NotAfter.Format(time.RFC3339)))
 	issueSpan.End()
 	metrics.SVIDIssued.WithLabelValues("x509").Inc()
-	s.audit(r.Context(), storage.AuditEvent{
+	payload := map[string]any{
+		"not_before": svid.NotBefore,
+		"not_after":  svid.NotAfter,
+	}
+	if scope != "" {
+		payload["agent_scope"] = scope
+	}
+	if !s.auditIssuance(w, r, scope, storage.AuditEvent{
 		Kind:     "svid.issue.x509",
+		Actor:    CallerSPIFFEID(r.Context()),
 		Subject:  id.String(),
 		Decision: "ok",
-		Payload: mustJSON(map[string]any{
-			"not_before": svid.NotBefore,
-			"not_after":  svid.NotAfter,
-		}),
-	})
+		Payload:  mustJSON(payload),
+	}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, IssueSVIDResponse{
 		SVID:      string(svid.CertPEM),
 		Bundle:    string(svid.BundlePEM),

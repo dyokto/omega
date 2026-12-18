@@ -128,25 +128,20 @@ func (s *Server) authenticate(h http.HandlerFunc, delegable bool) http.HandlerFu
 }
 
 // authorizeIssuance binds an SVID issuance request to the authenticated
-// caller. It returns true when the handler may proceed and false when it
-// has already written an error response.
+// caller. It returns ok when the handler may proceed, and the
+// --agent-scope that allowed it when the caller is a node agent asking
+// for a workload's identity; when not ok it has already answered.
 //
-// When require-auth is off it is a no-op (true) - the legacy open-CA
-// behaviour is preserved verbatim so existing demos / CI keep working.
-// When on, the caller (a verified mTLS client SVID, populated by
-// requireSPIFFEAuth) may only obtain an SVID for its *own* identity:
-// self-renewal is allowed (the CSR public key may rotate), but minting a
-// *different* identity is denied with 403. This closes the C1 open-CA
-// defect where spiffe_id was caller-asserted and unauthenticated.
-//
-// Extension point: admin / delegated cross-identity issuance (a caller
-// minting an SVID for a different ID) is intentionally NOT built here.
-// The follow-up authorizes it through the Cedar PDP (an `svid.issue`
-// permit on the requested ID, mirroring the token-exchange guard), so
-// that "deny cross-identity by default" is the safe Phase-1 floor.
-func (s *Server) authorizeIssuance(w http.ResponseWriter, r *http.Request, requested string) bool {
+// When require-auth is off it is a no-op - the legacy open-CA behaviour
+// is preserved verbatim so existing demos / CI keep working. When on,
+// the caller (a verified mTLS client SVID, populated by
+// requireSPIFFEAuth) may obtain its own identity (self-renewal; the CSR
+// public key may rotate), and a node agent may obtain the identities in
+// its --agent-scope (ADR 0032). Anything else is denied with 403 and
+// audited with the caller as actor, kind being the issuance's audit kind.
+func (s *Server) authorizeIssuance(w http.ResponseWriter, r *http.Request, kind, requested string) (string, bool) {
 	if !s.requireAuth {
-		return true
+		return "", true
 	}
 	caller := CallerSPIFFEID(r.Context())
 	if caller == "" {
@@ -154,12 +149,16 @@ func (s *Server) authorizeIssuance(w http.ResponseWriter, r *http.Request, reque
 		// requireSPIFFEAuth when require-auth is on, so this is unreachable
 		// in normal wiring. Fail closed rather than minting unbound.
 		writeErr(w, http.StatusUnauthorized, errors.New("authenticated client certificate required"))
-		return false
+		return "", false
 	}
-	if caller != requested {
-		writeErr(w, http.StatusForbidden,
-			fmt.Errorf("caller %q may not issue an SVID for a different identity %q (self-renewal only; delegated issuance is gated by policy and not yet enabled)", caller, requested))
-		return false
+	if caller == requested {
+		return "", true
 	}
-	return true
+	scope, ref := s.agentScopeFor(r.Context(), caller, requested)
+	if ref != nil {
+		s.auditIssuanceRefusal(r, kind, caller, requested, ref)
+		writeErr(w, ref.status, ref.err)
+		return "", false
+	}
+	return scope, true
 }

@@ -64,6 +64,7 @@ omega agent --server https://omega-identity:8080 --policy-server https://omega-p
 - **Token exchange and the ID-JAG grant are decided on the identity role**, from its own `--policy-dir`. That role has no domain tree or groups, so these policies must name SPIFFE IDs. The identity role refuses to start, or to reload on `SIGHUP`, with a policy that names a `Domain::` or `Group::` entity, since such a rule would match nothing and a `forbid` on a domain would be skipped.
 - **`--client-ca` is read once at startup**, on every role. After the identity role's CA rotates, or a CA is dropped after a compromise, update the policy role's `--client-ca` file and restart it, or it keeps trusting the old CA and refuses SVIDs from the new one.
 - **`--ui-proxy` needs both roles in one process**: the UI signs a person in through the identity role and acts for them on the policy API. Run the combined server for the web UI's policy editing.
+- **`--agent-scope` needs both roles in one process** ([ADR 0032](adr/0032-agent-scoped-workload-issuance.md)): issuance is on the identity role, but an agent must never obtain a root admin's, decision recorder's or domain admin's identity, and those live on the policy role. Node agents that obtain workload SVIDs under `--require-auth` need the combined server.
 
 ## Helm
 

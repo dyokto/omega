@@ -40,6 +40,11 @@ var (
 		Help: "Total SVIDs issued, by kind (x509 / jwt).",
 	}, []string{"kind"})
 
+	SVIDIssueRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "omega_svid_issue_refused_total",
+		Help: "SVID requests under --require-auth refused because the caller may not obtain the requested identity, by reason (not-agent, agent-identity, privileged, out-of-scope, error).",
+	}, []string{"reason"})
+
 	Decisions = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "omega_access_decisions_total",
 		Help: "Total AuthZEN access decisions, by decision (allow / deny).",
@@ -105,7 +110,7 @@ var (
 func init() {
 	Registry.MustRegister(
 		BuildInfo, HTTPRequests, HTTPLatency,
-		SVIDIssued, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
+		SVIDIssued, SVIDIssueRefused, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
 		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed,
 		FederationFetches, FederationPeerEndpoint, FederationPeerLastSuccess, FederationPeerStale,
 		collectors.NewGoCollector(),

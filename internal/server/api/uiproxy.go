@@ -246,7 +246,7 @@ func (l *refusalLimiter) allow(caller string, now time.Time) (bool, int) {
 		if len(l.callers) >= l.max {
 			if now.Sub(l.warned) >= l.window {
 				l.warned = now
-				slog.Warn("ui proxy refusal limiter is full; auditing every refusal from new callers", "tracked", len(l.callers))
+				slog.Warn("refusal limiter is full; auditing every refusal from new callers", "tracked", len(l.callers))
 			}
 			return true, 0
 		}

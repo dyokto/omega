@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission, falco-rules]
+        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission, falco-rules, agent-scope]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -126,7 +126,9 @@ jobs:
           helm template omega charts/omega --set 'server.uiProxy.proxies[0]=spiffe://omega.local/platform/ui' | grep -q -- '--ui-proxy=spiffe://omega.local/platform/ui'
           helm template omega charts/omega --set server.role=policy | grep -A1 -- '- server$' | grep -q -- '- policy$'
           ! helm template omega charts/omega --set server.role=identity --set 'server.domainRootAdmins[0]=spiffe://omega.local/admin' > /dev/null 2>&1
+          { helm template omega charts/omega --set server.role=identity --set agent.enabled=false --set server.tls.enabled=true --set server.tls.secretName=srv --set server.tls.clientCA.secretName=cca --set server.requireAuth=true --set 'server.agentScopes[0].agent=spiffe://omega.local/nodes/' --set 'server.agentScopes[0].ids=spiffe://omega.local/k8s/' 2>&1 || true; } | grep -q 'server.agentScopes needs both roles'
           ! helm template omega charts/omega --set agent.localPDP.enabled=true --set agent.localPDP.tlsSecret=t --set agent.localPDP.policyServerURL=https://pdp > /dev/null 2>&1
+          helm template omega charts/omega --set agent.tlsSecret=omega-agent-svid | grep -q -- '--client-cert=/etc/omega/agent-tls/tls.crt'
       - name: helm template (TLS and client certificates)
         run: |
           tls=(--set agent.enabled=false --set server.tls.enabled=true --set server.tls.secretName=srv)
@@ -153,6 +155,15 @@ jobs:
           refuse --set server.tls.enabled=true --set server.tls.secretName=srv
           refuse "${tls[@]}" --set server.tls.clientCA.secretName=cca --set server.requireAuth=true \
             --set agent.enabled=true --set agent.k8sWorkloadAttestor.enabled=true
+          refuse --set 'server.agentScopes[0].agent=spiffe://omega.local/nodes/' --set 'server.agentScopes[0].ids=spiffe://omega.local/k8s/'
+          # The agent's own SVID and an agent scope let the attestor work under requireAuth.
+          out="$(helm template omega charts/omega --set server.tls.enabled=true --set server.tls.secretName=srv \
+            --set server.tls.clientCA.secretName=cca --set server.requireAuth=true \
+            --set agent.serverURL=https://omega-server:8080 --set agent.tlsSecret=agent-svid --set agent.k8sWorkloadAttestor.enabled=true \
+            --set 'server.agentScopes[0].agent=spiffe://omega.local/nodes/' --set 'server.agentScopes[0].ids=spiffe://omega.local/k8s/')"
+          for want in --require-auth '--agent-scope=agent=spiffe://omega.local/nodes/,ids=spiffe://omega.local/k8s/' --client-cert=/etc/omega/agent-tls/tls.crt --k8s-workload-attestor; do
+            grep -qF -- "$want" <<<"$out" || { echo "::error::missing: $want"; exit 1; }
+          done
 
   kind-csi:
     runs-on: ubuntu-latest

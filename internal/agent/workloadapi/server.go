@@ -96,6 +96,7 @@ type Server struct {
 	// deniedErr tells which attestor errors refuse the workload
 	// (PermissionDenied) rather than report a transient failure.
 	deniedErr  error
+	ownID      string
 	httpClient *http.Client
 	now        func() time.Time
 
@@ -156,8 +157,25 @@ func (s *Server) WithWorkloadAttestor(a WorkloadAttestor, denied error) *Server 
 	return s
 }
 
+// WithOwnID sets the agent's own SPIFFE ID (from --client-cert). A
+// workload attested to it is refused: the server lets any caller renew
+// its own identity, so without this check the agent would hand its own
+// SVID, and its scope, to that workload.
+func (s *Server) WithOwnID(id string) *Server {
+	s.ownID = id
+	return s
+}
+
 // resolve attests the peer and returns its cache key and SPIFFE ID.
 func (s *Server) resolve(ctx context.Context, creds attestor.Creds) (key, spiffeID string, err error) {
+	key, spiffeID, err = s.attest(ctx, creds)
+	if err == nil && s.ownID != "" && spiffeID == s.ownID {
+		return "", "", status.Errorf(codes.PermissionDenied, "%s is the agent's own identity; it is not issued to a workload", spiffeID)
+	}
+	return key, spiffeID, err
+}
+
+func (s *Server) attest(ctx context.Context, creds attestor.Creds) (key, spiffeID string, err error) {
 	if s.attestor != nil {
 		id, ok, err := s.attestor.Attest(ctx, creds.PID)
 		if err != nil {
@@ -279,7 +297,7 @@ func (s *Server) FetchJWTSVID(ctx context.Context, req *workloadpb.JWTSVIDReques
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, status.Errorf(codes.Internal, "control plane %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, status.Errorf(issuanceCode(resp.StatusCode), "control plane %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var out api.IssueJWTSVIDResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -375,6 +393,16 @@ func (s *Server) getOrRefresh(ctx context.Context, cacheKey, spiffeID string) (*
 	return entry, nil
 }
 
+// issuanceCode maps the control plane's answer to an SVID request onto
+// the status the workload sees: a refusal (the agent may not obtain the
+// identity, see --agent-scope) is PermissionDenied, anything else Internal.
+func issuanceCode(httpStatus int) codes.Code {
+	if httpStatus == http.StatusForbidden || httpStatus == http.StatusUnauthorized {
+		return codes.PermissionDenied
+	}
+	return codes.Internal
+}
+
 func (s *Server) requestSVID(ctx context.Context, spiffeID string) (*api.IssueSVIDResponse, *ecdsa.PrivateKey, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -403,7 +431,7 @@ func (s *Server) requestSVID(ctx context.Context, spiffeID string) (*api.IssueSV
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, status.Errorf(codes.Internal, "control plane %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, nil, status.Errorf(issuanceCode(resp.StatusCode), "control plane %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var out api.IssueSVIDResponse
 	if err := json.Unmarshal(raw, &out); err != nil {

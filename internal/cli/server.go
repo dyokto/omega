@@ -162,6 +162,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 		requireAuth                bool
 		auditHMACKeyFile           string
 		uiProxies                  []string
+		agentScopes                []string
 		uiProxyAudience            string
 		uiProxyMaxTokenTTL         time.Duration
 	)
@@ -723,7 +724,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			}
 			switch {
 			case requireAuth:
-				fmt.Fprintf(os.Stderr, "omega server: require-auth=true (mTLS-authenticated callers; cross-identity SVID issuance denied)\n")
+				fmt.Fprintf(os.Stderr, "omega server: require-auth=true (mTLS-authenticated callers; cross-identity SVID issuance denied outside --agent-scope)\n")
 			case !serves(api.RoleIdentity):
 				fmt.Fprintf(os.Stderr, "omega server: WARNING require-auth=false: any client that reaches the listener can write domains, groups and policies and query the PDP. Set --require-auth=true with mTLS (see docs/threat-model.md S3).\n")
 			default:
@@ -731,13 +732,30 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			}
 
 			apiServer = apiServer.WithDomainRootAdmins(domainRootAdmins).WithDecisionRecorders(decisionRecorders)
+			var proxyIDs []string
 			if len(uiProxies) > 0 {
 				ids, err := parseUIProxies(uiProxies, domainRootAdmins, requireAuth, len(oidcIDPs) > 0, sourceKind)
 				if err != nil {
 					return err
 				}
+				proxyIDs = ids
 				apiServer = apiServer.WithUIProxies(api.UIProxyConfig{Proxies: ids, Audience: uiProxyAudience, MaxTokenTTL: uiProxyMaxTokenTTL})
 				fmt.Fprintf(os.Stderr, "omega server: ui proxies (%d): %s (user token audience %q, max lifetime %s)\n", len(ids), strings.Join(ids, ", "), uiProxyAudience, uiProxyMaxTokenTTL)
+			}
+			if len(agentScopes) > 0 {
+				scopes, err := parseAgentScopes(agentScopes, requireAuth, sourceKind, api.AgentScopeLimits{
+					TrustDomain:       ca.TrustDomain(),
+					RootAdmins:        domainRootAdmins,
+					UIProxies:         proxyIDs,
+					DecisionRecorders: decisionRecorders,
+				})
+				if err != nil {
+					return err
+				}
+				apiServer = apiServer.WithAgentScopes(scopes)
+				for _, sc := range scopes {
+					fmt.Fprintf(os.Stderr, "omega server: agent scope: %s may obtain %s\n", sc.Agent, sc.IDs)
+				}
 			}
 			if bundleSigningKeyFile != "" {
 				key, err := loadBundleSigningKey(bundleSigningKeyFile)
@@ -877,7 +895,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 	cmd.Flags().BoolVar(&clientCertOptional, "client-cert-optional", false,
 		"with --client-ca and --require-auth, verify a client certificate when one is presented instead of requiring it on every connection. Endpoints gated by --require-auth still require a verified SPIFFE client certificate; ungated ones become reachable without one: health and leader state, GET /v1/domains, the trust and federation bundles, discovery documents, /metrics, the enrollment paths, and POST /oauth2/token, which authenticates its own client. See ADR 0012. Lets JWT-SVID clients use the spiffe_jwt method of the ID-JAG grant under --require-auth.")
 	cmd.Flags().BoolVar(&requireAuth, "require-auth", false,
-		"require an authenticated caller on every write / PDP / issuance endpoint: the request must arrive over mTLS with a verified client certificate carrying a spiffe:// URI SAN, and SVID issuance is bound to that caller (self-renewal only; minting a different identity is denied). Default false keeps today's open, unauthenticated behaviour. Requires --client-ca. Public reads (/healthz, /v1/leader, GET /v1/bundle, GET /v1/domains) and the attestation enrollment paths stay reachable. See docs/threat-model.md (S3).")
+		"require an authenticated caller on every write / PDP / issuance endpoint: the request must arrive over mTLS with a verified client certificate carrying a spiffe:// URI SAN, and SVID issuance is bound to that caller: it may obtain its own identity, and a node agent the identities in its --agent-scope; anything else is denied and audited. Default false keeps today's open, unauthenticated behaviour. Requires --client-ca. Public reads (/healthz, /v1/leader, GET /v1/bundle, GET /v1/domains) and the attestation enrollment paths stay reachable. See docs/threat-model.md (S3).")
 
 	if serves(api.RoleIdentity) {
 		cmd.Flags().StringArrayVar(&federateWith, "federate-with", nil,
@@ -1000,7 +1018,9 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			"SPIFFE ID, or a prefix ending in '/', allowed to read GET /v1/policy/bundle and record decisions through POST /v1/audit/decisions (repeatable): the node agents running --local-pdp-addr. Needs --require-auth; with none set both endpoints refuse every caller.")
 	}
 	// A UI proxy signs people in through the identity role and acts for
-	// them on the policy API, so it needs both in one process.
+	// them on the policy API, so it needs both in one process. An agent
+	// scope issues on the identity role but must keep the policy role's
+	// root admins, recorders and domain admins out of reach, so it does too.
 	if role == api.RoleAll {
 		cmd.Flags().StringArrayVar(&uiProxies, "ui-proxy", nil,
 			"SPIFFE ID of a web UI server trusted to act for a signed-in person (repeatable). When such a caller presents a person's JWT-SVID from POST /v1/oidc/exchange in the "+api.UserTokenHeader+" header, the policy API (/v1/policies) authorizes and audits the request as that person, recording the proxy as via. Needs --require-auth and --oidc-idp; a proxy may not also be a --domain-root-admin. See ADR 0023.")
@@ -1008,6 +1028,8 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			"with --ui-proxy, the audience a person's JWT-SVID must carry, and nothing else: the UI asks for it at POST /v1/oidc/exchange.")
 		cmd.Flags().DurationVar(&uiProxyMaxTokenTTL, "ui-proxy-max-token-ttl", api.DefaultUIProxyMaxTokenTTL,
 			"with --ui-proxy, the longest lifetime (exp - iat) a person's JWT-SVID may have. A longer one is refused, so a stolen token is short-lived.")
+		cmd.Flags().StringArrayVar(&agentScopes, "agent-scope", nil,
+			"let node agents obtain SVIDs for the workloads they attest, under --require-auth (repeatable), as 'agent=<spiffe-id or prefix/>,ids=<spiffe-id or prefix/>': a caller whose client SVID matches agent may request any identity matching ids through POST /v1/svid and /v1/svid/jwt. A prefix ends in '/' and matches every ID below it. Agent identities, --domain-root-admin, --ui-proxy, --decision-recorder and domain admins are never issued this way. See ADR 0032.")
 	}
 
 	return cmd
@@ -1056,6 +1078,41 @@ func parseUIProxies(specs, rootAdmins []string, requireAuth, haveOIDC bool, sour
 		if !slices.Contains(out, id.String()) {
 			out = append(out, id.String())
 		}
+	}
+	return out, nil
+}
+
+// parseAgentScopes reads the --agent-scope flags and checks them
+// against the rest of the configuration.
+func parseAgentScopes(specs []string, requireAuth bool, source identity.SourceKind, lim api.AgentScopeLimits) ([]api.AgentScope, error) {
+	if !requireAuth {
+		return nil, errors.New("--agent-scope requires --require-auth: without it any caller may already request any identity")
+	}
+	if source == identity.SourceSPIREUpstream {
+		return nil, errors.New("--agent-scope: spire-upstream mode issues no SVIDs")
+	}
+	scopes := make([]api.AgentScope, 0, len(specs))
+	for _, spec := range specs {
+		var sc api.AgentScope
+		for _, part := range strings.Split(spec, ",") {
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			switch {
+			case ok && k == "agent" && sc.Agent == "":
+				sc.Agent = v
+			case ok && k == "ids" && sc.IDs == "":
+				sc.IDs = v
+			default:
+				return nil, fmt.Errorf("--agent-scope %q: want 'agent=<spiffe-id or prefix/>,ids=<spiffe-id or prefix/>'", spec)
+			}
+		}
+		if sc.Agent == "" || sc.IDs == "" {
+			return nil, fmt.Errorf("--agent-scope %q: both agent= and ids= are required", spec)
+		}
+		scopes = append(scopes, sc)
+	}
+	out, err := api.ValidateAgentScopes(scopes, lim)
+	if err != nil {
+		return nil, fmt.Errorf("--agent-scope: %w", err)
 	}
 	return out, nil
 }

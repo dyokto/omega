@@ -31,6 +31,15 @@ server:
   # local PDP (--decision-recorder): only they may read the policy bundle
   # and record local decisions. Needs --require-auth.
   decisionRecorders: []
+  # Node agents that may obtain SVIDs for the workloads they attest
+  # (--agent-scope, ADR 0032). Each entry: agent, the agents' SPIFFE ID
+  # or a prefix ending in "/", and ids, the identities they may request,
+  # an ID or a prefix. Needs --require-auth; the agents present their own
+  # SVID to the server.
+  #   agentScopes:
+  #     - agent: spiffe://omega.local/nodes/
+  #       ids: spiffe://omega.local/k8s/
+  agentScopes: []
   # Secret whose "bundle.key" holds an ECDSA P-256 private key; when set,
   # every policy bundle served to node agents is signed with it
   # (--policy-bundle-signing-key). Agents verify with the public half.
@@ -58,8 +67,8 @@ server:
   # (secretName) or from a cert-manager Certificate the chart creates
   # (certManager.enabled, needs cert-manager installed). The probes switch
   # to HTTPS. Set agent.serverURL to https; the agent needs the CA that
-  # signed this certificate, which the chart mounts only through
-  # agent.localPDP.tlsSecret.
+  # signed this certificate, which the chart mounts through
+  # agent.tlsSecret or agent.localPDP.tlsSecret.
   tls:
     enabled: false
     secretName: ""
@@ -169,12 +178,19 @@ agent:
   socketPath: /run/omega/agent.sock
   serverURL: "http://omega-server:8080"
   uidMap: []         # list of "uid=N,id=spiffe://..."
+  # Secret holding the agent's own SVID, presented to the server: ca.crt
+  # (the server's CA, --server-ca), tls.crt and tls.key (--client-cert,
+  # --client-key). Needed under --require-auth, where the server issues
+  # workload SVIDs only to an agent in server.agentScopes. Empty falls
+  # back to agent.localPDP.tlsSecret when the local PDP is on.
+  tlsSecret: ""
   # Identify workloads in pods on the node by their pod (namespace,
   # service account, pod name) instead of their UID, for development
   # and evaluation. Turns on hostPID, which the attestor needs to read a
   # peer's cgroup, and runs the agent under its own ServiceAccount that
   # may list pods.
-  # Needs a server without --require-auth (see ADR 0020).
+  # Under --require-auth the agent needs its own SVID and a matching
+  # server.agentScopes entry (ADR 0020, ADR 0032).
   k8sWorkloadAttestor:
     enabled: false
     # Empty renders spiffe://<server.trustDomain>/k8s/{namespace}/{serviceaccount}.
@@ -201,14 +217,16 @@ agent:
 
   # Local policy decisions on the node (--local-pdp-addr). Needs an
   # https serverURL and a Secret holding the agent's SVID: ca.crt (the
-  # control plane's CA), tls.crt and tls.key. List the agents' SPIFFE IDs
-  # in server.decisionRecorders.
+  # control plane's CA), tls.crt and tls.key, in tlsSecret here or in
+  # agent.tlsSecret, which wins. List the agents' SPIFFE IDs in
+  # server.decisionRecorders.
   localPDP:
     enabled: false
     addr: "127.0.0.1:8181"
     tlsSecret: ""
     # Verify bundle signatures with "bundle.pub", the public half of
-    # server.policyBundleSigningKeySecret, which tlsSecret must then hold.
+    # server.policyBundleSigningKeySecret, which the agent's TLS Secret
+    # must then hold.
     # Needs server.policyBundleSigningKeySecret. false trusts bundles on
     # TLS alone (--insecure-unsigned-policy-bundles).
     verifyBundle: true

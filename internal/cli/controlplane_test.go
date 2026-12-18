@@ -336,3 +336,22 @@ func TestAgentPolicyServerFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentRefusesToMapItsOwnID(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	u, _ := url.Parse("spiffe://omega.local/nodes/n1")
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(4), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), URIs: []*url.URL{u}}
+	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	kd, _ := x509.MarshalECPrivateKey(key)
+	cert, keyFile := filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem")
+	_ = os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	_ = os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), 0o600)
+	cmd := newAgentCommand()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"--socket", shortSocketPath(t), "--server", "https://127.0.0.1:1", "--server-ca", cert,
+		"--client-cert", cert, "--client-key", keyFile, "--map", "uid=0,id=spiffe://omega.local/nodes/n1"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "agent's own identity") {
+		t.Fatalf("want the own-ID mapping refused, got %v", err)
+	}
+}

@@ -10,9 +10,9 @@ github.com/dyokto/omega/internal/server/federation 78
 github.com/dyokto/omega/internal/server/identity 85
 github.com/dyokto/omega/internal/server/oidc 81
 github.com/dyokto/omega/internal/server/policy 85
-github.com/dyokto/omega/internal/server/storage 71
+github.com/dyokto/omega/internal/server/storage 72
 github.com/dyokto/omega/internal/cli 65
-github.com/dyokto/omega/internal/agent/workloadapi 32
+github.com/dyokto/omega/internal/agent/workloadapi 43
 github.com/dyokto/omega/internal/agent/attestor 70
 github.com/dyokto/omega/internal/agent/attestor/k8s 95
 github.com/dyokto/omega/internal/agent/localpdp 73
