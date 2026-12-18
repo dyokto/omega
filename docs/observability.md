@@ -50,7 +50,7 @@ at the network layer from external clients.
 | `omega_domains_created_total`  | (none)                        | Total domains created via the admin API.                  |
 | `omega_stored_policy_set_load_failures_total` | (none) | Times the stored Cedar policies failed to load; see [policies.md](policies.md#when-the-stored-set-does-not-load). |
 | `omega_ui_proxy_refusals_suppressed_total` | (none) | Refused `Omega-User-Token` requests left off the audit chain: held back by the once-a-minute refusal limit, or their row could not be written; see [policies.md](policies.md#from-the-web-ui). |
-| `omega_attest_unverified_total` | `kind` (`aws_iid`) | Attestation requests refused before their signature verified. They get a 401 and no audit row, since anyone can send one. |
+| `omega_attest_refusals_unaudited_total` | `kind` (`aws_iid`) | Attestation refusals left off the audit chain: not from an allowed account, or past the one deny row a minute per instance. |
 | `omega_federation_bundle_fetches_total` | `trust_domain`, `endpoint`, `result` (`ok` / `error`) | Bundle fetches from each bundle endpoint of a `--federate-with` peer. |
 
 ### Histograms

@@ -208,10 +208,17 @@ func TestAttestAWSIIDIssuesOncePerDocument(t *testing.T) {
 	if status != http.StatusUnauthorized || !strings.Contains(string(raw), "already enrolled") {
 		t.Fatalf("replay: %d %s", status, raw)
 	}
-	// An older document for the same instance: refused.
+	// An older document for the same instance: refused. It is the
+	// instance's second refusal within a minute, so it is counted rather
+	// than audited.
+	unaudited := metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid")
+	before := testutil.ToFloat64(unaudited)
 	status, _ = postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: region.signIID(t, "i-0abc", launched.Add(-time.Hour)), CSR: attestCSR(t)})
 	if status != http.StatusUnauthorized {
 		t.Fatalf("older document: %d", status)
+	}
+	if got := testutil.ToFloat64(unaudited) - before; got != 1 {
+		t.Fatalf("omega_attest_refusals_unaudited_total grew by %v, want 1", got)
 	}
 	// After a stop and start the instance has a new pendingTime.
 	status, raw = postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: region.signIID(t, "i-0abc", launched.Add(30*time.Minute)), CSR: attestCSR(t)})
@@ -219,7 +226,7 @@ func TestAttestAWSIIDIssuesOncePerDocument(t *testing.T) {
 		t.Fatalf("newer document: %d %s", status, raw)
 	}
 
-	if got := strings.Join(auditDecisions(t, store, "attest.aws_iid"), ","); got != "ok,deny,deny,ok" {
+	if got := strings.Join(auditDecisions(t, store, "attest.aws_iid"), ","); got != "ok,deny,ok" {
 		t.Fatalf("audit decisions = %s", got)
 	}
 }
@@ -233,9 +240,10 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 		req        func(t *testing.T) api.AWSIIDAttestRequest
 		wantStatus int
 		wantAudit  string
-		// unverified: refused before the signature verified, so
-		// counted in omega_attest_unverified_total and not audited.
-		unverified bool
+		// untrusted: not shown to come from an allowed account, so
+		// counted in omega_attest_refusals_unaudited_total and not
+		// audited.
+		untrusted bool
 	}{
 		{
 			name:     "signed by another key",
@@ -244,7 +252,7 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 				return api.AWSIIDAttestRequest{RSA2048: other.signIID(t, "i-1", time.Now()), CSR: attestCSR(t)}
 			},
 			wantStatus: http.StatusUnauthorized,
-			unverified: true,
+			untrusted:  true,
 		},
 		{
 			name:     "garbage",
@@ -253,7 +261,7 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 				return api.AWSIIDAttestRequest{RSA2048: "abc", CSR: attestCSR(t)}
 			},
 			wantStatus: http.StatusUnauthorized,
-			unverified: true,
+			untrusted:  true,
 		},
 		{
 			name:     "signed, pending in the future",
@@ -286,8 +294,8 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, store := newAWSIIDServer(t, region, tc.template)
-			unverified := metrics.AttestUnverified.WithLabelValues("aws_iid")
-			before := testutil.ToFloat64(unverified)
+			unaudited := metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid")
+			before := testutil.ToFloat64(unaudited)
 			status, raw := postAWSIID(t, srv.URL, tc.req(t))
 			if status != tc.wantStatus {
 				t.Fatalf("status = %d, want %d (%s)", status, tc.wantStatus, raw)
@@ -295,8 +303,8 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 			if got := strings.Join(auditDecisions(t, store, "attest.aws_iid"), ","); got != tc.wantAudit {
 				t.Fatalf("audit = %q, want %q", got, tc.wantAudit)
 			}
-			if got, want := testutil.ToFloat64(unverified)-before, map[bool]float64{true: 1}[tc.unverified]; got != want {
-				t.Fatalf("omega_attest_unverified_total grew by %v, want %v", got, want)
+			if got, want := testutil.ToFloat64(unaudited)-before, map[bool]float64{true: 1}[tc.untrusted]; got != want {
+				t.Fatalf("omega_attest_refusals_unaudited_total grew by %v, want %v", got, want)
 			}
 		})
 	}

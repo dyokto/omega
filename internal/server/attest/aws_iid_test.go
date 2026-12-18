@@ -195,8 +195,8 @@ func TestAWSIIDAttest(t *testing.T) {
 		sig     string
 		maxAge  time.Duration
 		wantErr string
-		// signed: the error comes after the signature verified, so it
-		// is not ErrDocumentUnverified.
+		// signed: the document is from an allowed account, so the error
+		// is not ErrDocumentUntrusted and the claims come back with it.
 		signed bool
 	}{
 		{name: "valid", sig: east.sign(t, validIIDDoc(), signOpts{})},
@@ -206,14 +206,14 @@ func TestAWSIIDAttest(t *testing.T) {
 		{name: "signed by another key", sig: attacker.sign(t, validIIDDoc(), signOpts{}), wantErr: "signature"},
 		{name: "signed with the other region's key", sig: west.sign(t, validIIDDoc(), signOpts{}), wantErr: "signature"},
 		{name: "unconfigured region", sig: east.sign(t, with(func(d *iidDoc) { d.Region = "eu-west-1" }), signOpts{}), wantErr: "not configured"},
-		{name: "account not allowed", sig: east.sign(t, with(func(d *iidDoc) { d.AccountID = "999999999999" }), signOpts{}), wantErr: "not allowed", signed: true},
+		{name: "account not allowed", sig: east.sign(t, with(func(d *iidDoc) { d.AccountID = "999999999999" }), signOpts{}), wantErr: "not allowed"},
 		{name: "SHA-1 digest", sig: east.sign(t, validIIDDoc(), signOpts{digest: []byte("sha1")}), wantErr: "want SHA-256"},
 		{name: "detached", sig: east.sign(t, validIIDDoc(), signOpts{detach: true}), wantErr: "no document"},
 		{name: "two signers", sig: east.sign(t, validIIDDoc(), signOpts{extra: &west}), wantErr: "2 signers"},
 		{name: "too old", sig: east.sign(t, validIIDDoc(), signOpts{}), maxAge: 30 * time.Minute, wantErr: "older than", signed: true},
 		{name: "pending in the future", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "2026-12-01T11:00:00Z" }), signOpts{}), wantErr: "in the future", signed: true},
 		{name: "no instance id", sig: east.sign(t, with(func(d *iidDoc) { d.InstanceID = "" }), signOpts{}), wantErr: "lacks", signed: true},
-		{name: "no pending time", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "" }), signOpts{}), wantErr: "decode document", signed: true},
+		{name: "no pending time", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "" }), signOpts{}), wantErr: "decode document"},
 		{name: "not json", sig: east.sign(t, "plain", signOpts{}), wantErr: "not JSON"},
 		{name: "empty", sig: "  ", wantErr: "empty"},
 		{name: "bad base64", sig: "!!!", wantErr: "base64"},
@@ -242,8 +242,11 @@ func TestAWSIIDAttest(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
 			}
-			if got := errors.Is(err, ErrDocumentUnverified); got == tc.signed {
-				t.Fatalf("errors.Is(err, ErrDocumentUnverified) = %v for %v", got, err)
+			if got := errors.Is(err, ErrDocumentUntrusted); got == tc.signed {
+				t.Fatalf("errors.Is(err, ErrDocumentUntrusted) = %v for %v", got, err)
+			}
+			if (c != nil) != tc.signed {
+				t.Fatalf("claims = %+v with %v", c, err)
 			}
 		})
 	}
@@ -272,7 +275,7 @@ func TestAWSIIDRefusesCertificateOutsideItsValidity(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "the certificate for region us-east-1 is valid from") {
 			t.Fatalf("at %s: want a validity error, got %v", at, err)
 		}
-		if !errors.Is(err, ErrDocumentRejected) || errors.Is(err, ErrDocumentUnverified) {
+		if !errors.Is(err, ErrDocumentRejected) || errors.Is(err, ErrDocumentUntrusted) {
 			t.Fatalf("at %s: want a verified rejection, got %v", at, err)
 		}
 	}
@@ -385,8 +388,8 @@ func TestAWSIIDRefusesOversizedAndDeeplyNestedInput(t *testing.T) {
 	}
 }
 
-// An unverified region is quoted in the error, which is audited, so it
-// is clipped.
+// An unverified region is quoted in the error, which the caller and the
+// logs see, so it is clipped.
 func TestAWSIIDClipsUnverifiedValuesInErrors(t *testing.T) {
 	east := newIIDSigner(t, "us-east-1")
 	a := newTestIIDAttestor(t, map[string]*x509.Certificate{"us-east-1": east.cert}, 0)

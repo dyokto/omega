@@ -57,31 +57,40 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	// refuse audits a failed enrollment as a deny and answers with
-	// status: 401 for the document itself, 400 for a verified document
-	// that cannot be issued for (template, trust domain, CSR), 502 for
-	// the CA.
+	// refuse audits a failed enrollment of a document from an allowed
+	// account as a deny and answers with status: 401 for the document
+	// itself, 400 for a document that cannot be issued for (template,
+	// trust domain, CSR), 502 for the CA. One instance gets at most one
+	// row a minute, so a replayed document cannot grow the chain at
+	// will; the next row counts the ones held back.
 	refuse := func(ctx context.Context, status int, err error, claims *attest.AWSIIDClaims) {
-		payload := map[string]any{"error": err.Error(), "status": status}
-		if claims != nil {
-			payload["account_id"] = claims.AccountID
-			payload["region"] = claims.Region
-			payload["instance_id"] = claims.InstanceID
+		node := claims.AccountID + "/" + claims.Region + "/" + claims.InstanceID
+		if ok, suppressed := s.refusals.allow("attest.aws_iid\x00"+node, time.Now()); ok {
+			payload := map[string]any{
+				"error": err.Error(), "status": status,
+				"account_id": claims.AccountID, "region": claims.Region, "instance_id": claims.InstanceID,
+			}
+			if suppressed > 0 {
+				payload["suppressed"] = suppressed
+			}
+			s.audit(ctx, storage.AuditEvent{Kind: "attest.aws_iid", Decision: "deny", Payload: mustJSON(payload)})
+		} else {
+			metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid").Inc()
 		}
-		s.audit(ctx, storage.AuditEvent{Kind: "attest.aws_iid", Decision: "deny", Payload: mustJSON(payload)})
 		writeErr(w, status, err)
 	}
 	claims, err := s.awsIIDAttestor.Attest(req.RSA2048)
 	if err != nil {
-		// A document whose signature never verified is counted, not
-		// audited: the endpoint takes no credential, so anyone could
-		// otherwise grow the audit chain without bound.
-		if errors.Is(err, attest.ErrDocumentUnverified) {
-			metrics.AttestUnverified.WithLabelValues("aws_iid").Inc()
+		// A document not shown to come from an allowed account is
+		// counted, not audited: the endpoint takes no credential and any
+		// AWS account can launch an instance, so anyone could otherwise
+		// grow the audit chain without bound.
+		if claims == nil || errors.Is(err, attest.ErrDocumentUntrusted) {
+			metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid").Inc()
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}
-		refuse(r.Context(), http.StatusUnauthorized, err, nil)
+		refuse(r.Context(), http.StatusUnauthorized, err, claims)
 		return
 	}
 	idStr, err := attest.RenderAWSIIDSPIFFEID(s.awsIIDTemplate, claims)

@@ -20,14 +20,16 @@ import (
 // signature that does not verify against the region's certificate, an
 // account or region not on the allowlist, or a document too old. The
 // HTTP layer answers these with 401 and audits the ones that are not
-// ErrDocumentUnverified as a deny.
+// ErrDocumentUntrusted as a deny.
 var ErrDocumentRejected = errors.New("aws iid attest: document rejected")
 
-// ErrDocumentUnverified wraps ErrDocumentRejected for a document refused
-// before its signature verified: unparseable, oversized, from an unknown
-// region, or with a bad signature. Anyone can send one, so the HTTP
-// layer counts these in a metric instead of writing an audit row.
-var ErrDocumentUnverified = fmt.Errorf("%w: signature not verified", ErrDocumentRejected)
+// ErrDocumentUntrusted wraps ErrDocumentRejected for a document refused
+// before it was shown to come from an allowed account: unparseable,
+// oversized, from an unknown region, with a bad signature, or from an
+// account not on the allowlist. Anyone can send one (any AWS account
+// can launch an instance), so the HTTP layer counts these in a metric
+// instead of writing an audit row.
+var ErrDocumentUntrusted = fmt.Errorf("%w: not from an allowed account", ErrDocumentRejected)
 
 // maxRSA2048Len bounds the signature omega will parse. IMDS returns
 // about 1.5 KiB; the PKCS #7 parser accepts BER, whose nested
@@ -36,7 +38,7 @@ var ErrDocumentUnverified = fmt.Errorf("%w: signature not verified", ErrDocument
 const maxRSA2048Len = 8 << 10
 
 // maxErrValueLen bounds how much of an unverified value is quoted in an
-// error, since rejections are written to the audit log.
+// error, since the error goes back to the caller and into the logs.
 const maxErrValueLen = 64
 
 // clip shortens an unverified value for an error message.
@@ -147,6 +149,10 @@ func (a *AWSIIDAttestor) Regions() []string {
 // allowlist; pendingTime must not be in the future nor, with MaxAge set,
 // older than MaxAge.
 //
+// A rejected document from an allowed account comes back with its
+// claims as well as the error, so the caller can name the instance in
+// the audit row; any other error comes with nil claims.
+//
 // Attest does not stop a document from being presented twice; the
 // caller records the instance and pendingTime (ClaimAttestedNode) so
 // each document enrolls once.
@@ -155,28 +161,28 @@ func (a *AWSIIDAttestor) Attest(rsa2048 string) (*AWSIIDClaims, error) {
 		return nil, errors.New("aws iid attest: attestor is nil (not configured)")
 	}
 	if len(rsa2048) > maxRSA2048Len {
-		return nil, fmt.Errorf("%w: signature is %d bytes, more than %d", ErrDocumentUnverified, len(rsa2048), maxRSA2048Len)
+		return nil, fmt.Errorf("%w: signature is %d bytes, more than %d", ErrDocumentUntrusted, len(rsa2048), maxRSA2048Len)
 	}
 	der, err := decodePKCS7(rsa2048)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDocumentUnverified, err)
+		return nil, fmt.Errorf("%w: %v", ErrDocumentUntrusted, err)
 	}
 	p7, err := pkcs7.Parse(der)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse pkcs7: %v", ErrDocumentUnverified, err)
+		return nil, fmt.Errorf("%w: parse pkcs7: %v", ErrDocumentUntrusted, err)
 	}
 	if len(p7.Content) == 0 {
-		return nil, fmt.Errorf("%w: pkcs7 carries no document", ErrDocumentUnverified)
+		return nil, fmt.Errorf("%w: pkcs7 carries no document", ErrDocumentUntrusted)
 	}
 	if len(p7.Signers) != 1 {
-		return nil, fmt.Errorf("%w: pkcs7 has %d signers, want 1", ErrDocumentUnverified, len(p7.Signers))
+		return nil, fmt.Errorf("%w: pkcs7 has %d signers, want 1", ErrDocumentUntrusted, len(p7.Signers))
 	}
 	signer := p7.Signers[0]
 	if !signer.DigestAlgorithm.Algorithm.Equal(pkcs7.OIDDigestAlgorithmSHA256) {
-		return nil, fmt.Errorf("%w: digest algorithm %s, want SHA-256", ErrDocumentUnverified, clip(signer.DigestAlgorithm.Algorithm.String()))
+		return nil, fmt.Errorf("%w: digest algorithm %s, want SHA-256", ErrDocumentUntrusted, clip(signer.DigestAlgorithm.Algorithm.String()))
 	}
 	if enc := signer.DigestEncryptionAlgorithm.Algorithm; !enc.Equal(pkcs7.OIDEncryptionAlgorithmRSA) && !enc.Equal(pkcs7.OIDEncryptionAlgorithmRSASHA256) {
-		return nil, fmt.Errorf("%w: signature algorithm %s, want RSA", ErrDocumentUnverified, clip(enc.String()))
+		return nil, fmt.Errorf("%w: signature algorithm %s, want RSA", ErrDocumentUntrusted, clip(enc.String()))
 	}
 
 	// The region is read before the signature is checked only to pick
@@ -185,42 +191,43 @@ func (a *AWSIIDAttestor) Attest(rsa2048 string) (*AWSIIDClaims, error) {
 		Region string `json:"region"`
 	}
 	if err := json.Unmarshal(p7.Content, &unverified); err != nil {
-		return nil, fmt.Errorf("%w: document is not JSON: %v", ErrDocumentUnverified, err)
+		return nil, fmt.Errorf("%w: document is not JSON: %v", ErrDocumentUntrusted, err)
 	}
 	cert, ok := a.certs[unverified.Region]
 	if !ok {
-		return nil, fmt.Errorf("%w: region %q is not configured", ErrDocumentUnverified, clip(unverified.Region))
+		return nil, fmt.Errorf("%w: region %q is not configured", ErrDocumentUntrusted, clip(unverified.Region))
 	}
 	// Only the configured certificate may sign: any certificates the
 	// message carries are discarded.
 	p7.Certificates = []*x509.Certificate{cert}
 	if err := p7.Verify(); err != nil {
-		return nil, fmt.Errorf("%w: signature: %v", ErrDocumentUnverified, err)
+		return nil, fmt.Errorf("%w: signature: %v", ErrDocumentUntrusted, err)
 	}
+	var c AWSIIDClaims
+	if err := json.Unmarshal(p7.Content, &c); err != nil {
+		return nil, fmt.Errorf("%w: decode document: %v", ErrDocumentUntrusted, err)
+	}
+	if !slices.Contains(a.accounts, c.AccountID) {
+		return nil, fmt.Errorf("%w: account %q is not allowed", ErrDocumentUntrusted, clip(c.AccountID))
+	}
+	// From here the document is from an allowed account, and the claims
+	// go back with the error for the audit row.
 	now := a.now()
 	// pkcs7's Verify does not look at the signer's validity. The startup
 	// check alone would let a long-running server go on trusting a
 	// certificate past its NotAfter.
 	if now.Before(cert.NotBefore) || (!cert.NotAfter.IsZero() && now.After(cert.NotAfter)) {
-		return nil, fmt.Errorf("%w: the certificate for region %s is valid from %s to %s; get the current one from AWS",
-			ErrDocumentRejected, unverified.Region, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+		return &c, fmt.Errorf("%w: the certificate for region %s is valid from %s to %s; get the current one from AWS",
+			ErrDocumentRejected, c.Region, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
 	}
-
-	var c AWSIIDClaims
-	if err := json.Unmarshal(p7.Content, &c); err != nil {
-		return nil, fmt.Errorf("%w: decode document: %v", ErrDocumentRejected, err)
-	}
-	if c.InstanceID == "" || c.AccountID == "" || c.PendingTime.IsZero() {
-		return nil, fmt.Errorf("%w: document lacks instanceId, accountId or pendingTime", ErrDocumentRejected)
-	}
-	if !slices.Contains(a.accounts, c.AccountID) {
-		return nil, fmt.Errorf("%w: account %q is not allowed", ErrDocumentRejected, clip(c.AccountID))
+	if c.InstanceID == "" || c.PendingTime.IsZero() {
+		return &c, fmt.Errorf("%w: document lacks instanceId or pendingTime", ErrDocumentRejected)
 	}
 	if c.PendingTime.After(now.Add(time.Minute)) {
-		return nil, fmt.Errorf("%w: pendingTime %s is in the future", ErrDocumentRejected, c.PendingTime.Format(time.RFC3339))
+		return &c, fmt.Errorf("%w: pendingTime %s is in the future", ErrDocumentRejected, c.PendingTime.Format(time.RFC3339))
 	}
 	if a.maxAge > 0 && now.Sub(c.PendingTime) > a.maxAge {
-		return nil, fmt.Errorf("%w: pendingTime %s is older than %s", ErrDocumentRejected, c.PendingTime.Format(time.RFC3339), a.maxAge)
+		return &c, fmt.Errorf("%w: pendingTime %s is older than %s", ErrDocumentRejected, c.PendingTime.Format(time.RFC3339), a.maxAge)
 	}
 	return &c, nil
 }
