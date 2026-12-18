@@ -36,6 +36,7 @@ func newAgentCommand() *cobra.Command {
 	var (
 		socket          string
 		serverURL       string
+		policyServerURL string
 		mappings        []string
 		otlpEndpoint    string
 		otlpInsecure    bool
@@ -124,8 +125,13 @@ evaluation, not as a production workload attestor.`,
 				}
 				fmt.Fprintln(os.Stderr, "omega agent: WARN --insecure-unsigned-policy-bundles: bundles are trusted on TLS alone, even if the control plane signs them (ADR 0018)")
 			}
+			if policyServerURL == "" {
+				policyServerURL = serverURL
+			} else if pdpAddr == "" {
+				return errors.New("--policy-server names where the local PDP syncs from; it needs --local-pdp-addr")
+			}
 			if pdpAddr != "" {
-				if err := checkLocalPDP(pdpAddr, pdpRemote, serverURL, serverCA, clientCert); err != nil {
+				if err := checkLocalPDP(pdpAddr, pdpRemote, policyServerURL, serverCA, clientCert); err != nil {
 					return err
 				}
 				td, err := trustDomainOfCert(clientCert)
@@ -139,7 +145,7 @@ evaluation, not as a production workload attestor.`,
 					}
 				}
 				pdp := localpdp.New(localpdp.Config{
-					ServerURL: serverURL, SyncInterval: pdpSync, MaxAge: pdpMaxAge, BufferSize: pdpBuffer, TrustDomain: td, BundleKey: verifyKey, SpoolPath: spoolPath,
+					ServerURL: policyServerURL, SyncInterval: pdpSync, MaxAge: pdpMaxAge, BufferSize: pdpBuffer, TrustDomain: td, BundleKey: verifyKey, SpoolPath: spoolPath,
 					HTTPClient: &http.Client{Transport: transport, Timeout: 10 * time.Second},
 				})
 				if err := pdp.RestoreSpool(); err != nil {
@@ -205,6 +211,7 @@ evaluation, not as a production workload attestor.`,
 	cmd.AddCommand(newPrepareSocketDirCommand())
 	cmd.Flags().StringVar(&socket, "socket", "/tmp/omega-agent.sock", "Workload API unix socket path")
 	cmd.Flags().StringVar(&serverURL, "server", "http://127.0.0.1:8080", "control plane HTTP base URL")
+	cmd.Flags().StringVar(&policyServerURL, "policy-server", "", "base URL the local PDP fetches policy bundles from and records decisions to, when the control plane runs its roles apart (`omega server policy`). Empty uses --server. The same --server-ca and --client-cert apply.")
 	cmd.Flags().StringArrayVar(&mappings, "map", nil, "uid->spiffe-id mapping (repeatable), e.g. --map 'uid=1000,id=spiffe://omega.local/example/web'")
 	cmd.Flags().StringVar(&otlpEndpoint, "otlp-endpoint", "", "OTLP/HTTP traces endpoint, host:port (overrides OTEL_EXPORTER_OTLP_ENDPOINT). Empty disables tracing.")
 	cmd.Flags().BoolVar(&otlpInsecure, "otlp-insecure", false, "send OTLP traces over plaintext HTTP (no TLS)")
@@ -262,7 +269,7 @@ func parseMappings(specs []string) (workloadapi.Mapping, error) {
 // and the unauthenticated endpoint stays on loopback unless allowed.
 func checkLocalPDP(addr string, allowRemote bool, serverURL, serverCA, clientCert string) error {
 	if u, err := url.Parse(serverURL); err != nil || u.Scheme != "https" || clientCert == "" {
-		return errors.New("--local-pdp-addr needs an https --server and --client-cert: decisions are recorded under the agent's SVID")
+		return errors.New("--local-pdp-addr needs an https --server (or --policy-server) and --client-cert: decisions are recorded under the agent's SVID")
 	}
 	if serverCA == "" {
 		return errors.New("--local-pdp-addr needs --server-ca: the policy bundle is trusted only as far as the TLS connection it came over")
