@@ -270,14 +270,28 @@ func writeTestKeypair(t *testing.T, dir string) (certPath, keyPath string) {
 	return certPath, keyPath
 }
 
-// No TLS flags => nil config => plaintext listener (backward-compatible
-// default).
-func TestBuildServerTLS_PlaintextDefault(t *testing.T) {
-	cfg, err := buildServerTLS("", "", "", false)
+// handshakeConfig is the tls.Config a handshake on the listener gets.
+func handshakeConfig(t *testing.T, certPath, keyPath, caPath string, optional bool) *tls.Config {
+	t.Helper()
+	st, err := buildServerTLS(certPath, keyPath, caPath, optional, nil)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if cfg != nil {
+	cfg, err := st.config().GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// No TLS flags => nil config => plaintext listener (backward-compatible
+// default).
+func TestBuildServerTLS_PlaintextDefault(t *testing.T) {
+	st, err := buildServerTLS("", "", "", false, nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if st != nil {
 		t.Fatal("expected nil config (plaintext) when no TLS flags are set")
 	}
 }
@@ -286,7 +300,7 @@ func TestBuildServerTLS_PlaintextDefault(t *testing.T) {
 func TestBuildServerTLS_ClientCANeedsServerCert(t *testing.T) {
 	dir := t.TempDir()
 	caPath, _ := writeTestKeypair(t, dir)
-	if _, err := buildServerTLS("", "", caPath, false); err == nil {
+	if _, err := buildServerTLS("", "", caPath, false, nil); err == nil {
 		t.Fatal("expected error: --client-ca without --tls-cert/--tls-key")
 	}
 }
@@ -296,11 +310,8 @@ func TestBuildServerTLS_ClientCANeedsServerCert(t *testing.T) {
 func TestBuildServerTLS_ServerOnly(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeTestKeypair(t, dir)
-	cfg, err := buildServerTLS(certPath, keyPath, "", false)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if cfg == nil || cfg.ClientAuth != tls.NoClientCert {
+	cfg := handshakeConfig(t, certPath, keyPath, "", false)
+	if cfg.ClientAuth != tls.NoClientCert || cfg.ClientCAs != nil {
 		t.Fatalf("expected server-only TLS with NoClientCert, got %+v", cfg)
 	}
 }
@@ -311,10 +322,7 @@ func TestBuildServerTLS_MutualTLS(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := writeTestKeypair(t, dir)
 	caPath := certPath // any PEM with a cert works as a client CA bundle
-	cfg, err := buildServerTLS(certPath, keyPath, caPath, false)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
+	cfg := handshakeConfig(t, certPath, keyPath, caPath, false)
 	if cfg.ClientAuth != tls.RequireAndVerifyClientCert || cfg.ClientCAs == nil {
 		t.Fatalf("expected mutual TLS, got ClientAuth=%v", cfg.ClientAuth)
 	}
@@ -337,15 +345,12 @@ func TestServerCommandRequireAuthNeedsClientCA(t *testing.T) {
 }
 
 func TestBuildServerTLSClientCertOptional(t *testing.T) {
-	if _, err := buildServerTLS("", "", "", true); err == nil {
+	if _, err := buildServerTLS("", "", "", true, nil); err == nil {
 		t.Fatal("--client-cert-optional without --client-ca must fail")
 	}
 	dir := t.TempDir()
 	certPath, keyPath := writeTestKeypair(t, dir)
-	cfg, err := buildServerTLS(certPath, keyPath, certPath, true)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
+	cfg := handshakeConfig(t, certPath, keyPath, certPath, true)
 	if cfg.ClientAuth != tls.VerifyClientCertIfGiven || cfg.ClientCAs == nil {
 		t.Fatalf("expected optional client certs, got ClientAuth=%v", cfg.ClientAuth)
 	}
