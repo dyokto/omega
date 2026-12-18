@@ -126,6 +126,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 		idJAGInsecureClientBinding bool
 		clientCertOptional         bool
 		domainRootAdmins           []string
+		joinTokenPrefixes          []string
 		decisionRecorders          []string
 		bundleSigningKeyFile       string
 		upstreamCAGrace            time.Duration
@@ -760,6 +761,16 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 				apiServer = apiServer.WithUIProxies(api.UIProxyConfig{Proxies: ids, Audience: uiProxyAudience, MaxTokenTTL: uiProxyMaxTokenTTL})
 				fmt.Fprintf(os.Stderr, "omega server: ui proxies (%d): %s (user token audience %q, max lifetime %s)\n", len(ids), strings.Join(ids, ", "), uiProxyAudience, uiProxyMaxTokenTTL)
 			}
+			if len(joinTokenPrefixes) > 0 {
+				prefixes, err := parseJoinTokenPrefixes(joinTokenPrefixes, ca.TrustDomain().Name())
+				if err != nil {
+					return err
+				}
+				apiServer = apiServer.WithJoinTokenIDPrefixes(prefixes)
+			}
+			if serves(api.RoleIdentity) && auditKeyring == nil {
+				fmt.Fprintln(os.Stderr, "omega server: WARN no --audit-hmac-key-file: join token rows are not MAC'd, so a database writer can add a token for an identity the join token rules allow and redeem it")
+			}
 			if len(agentScopes) > 0 {
 				scopes, err := parseAgentScopes(agentScopes, requireAuth, sourceKind, api.AgentScopeLimits{
 					TrustDomain:       ca.TrustDomain(),
@@ -1033,14 +1044,18 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			"with --ca-backend=vault-pki, step-ca or aws-pca, how long a CA the issuer stops publishing stays in Omega's served bundle, so SVIDs it signed keep verifying for peers through a rotation (never past the CA's expiry), e.g. 24h. Off by default: Omega cannot tell a rotation from a revocation, so a CA kept this way stays trusted even if the issuer withdrew it because it was compromised, until --upstream-ca-distrust drops it.")
 		cmd.Flags().StringVar(&upstreamCADistrustFile, "upstream-ca-distrust", "",
 			"with --ca-backend=vault-pki, step-ca or aws-pca, a file of SHA-256 fingerprints (hex, one per line, '#' comments) of CAs never to keep after the issuer stops publishing them. Re-read on SIGHUP, so a CA kept from a rotation can be dropped at once, without a restart, after a compromise.")
+		cmd.Flags().StringArrayVar(&joinTokenPrefixes, "join-token-id-prefix", nil,
+			"SPIFFE ID prefix, ending in '/', that join tokens may give an identity under (repeatable), e.g. spiffe://omega.local/nodes/. Under --require-auth POST /v1/join-tokens is refused until one is set. A --domain-root-admin or --ui-proxy ID is refused whatever the prefix. See docs/join-token.md.")
 	}
+	// Root admins administer domains on the policy role and create join
+	// tokens on the identity role.
+	cmd.Flags().StringArrayVar(&domainRootAdmins, "domain-root-admin", nil,
+		"SPIFFE ID allowed to create top-level domains and administer every domain (repeatable). Enforced only with --require-auth; below the top level, a domain's own admins (set at creation or through POST /v1/domains/{name}/admins) administer it and every domain under it. On `omega server identity` it names who may create join tokens (POST /v1/join-tokens).")
 	if serves(api.RolePolicy) {
 		cmd.Flags().BoolVar(&entityStoreSearch, "authzen-search-entity-store", false,
 			"let the AuthZEN Search APIs resolve the search space from the Cedar entity store (--policy-dir/entities.json) when a request uses the spec's type-only pattern shape. Off by default: the entity store then bounds what is findable, so an identity it does not declare is invisible to enumeration. With this off, Search requires an explicit candidate list.")
 		cmd.Flags().StringArrayVar(&scimIDPs, "scim-idp", nil,
 			"let an identity provider provision users and groups over SCIM 2.0 at /scim/v2/<name>/ (repeatable), as 'name=<name>,domain=<domain>,token-file=<path>[,template=<spiffe-id-template>]'. The provider authenticates with the bearer token in token-file, its groups are created in domain, and each user's memberships go to the SPIFFE ID the template gives ({idp}, {externalId}, {userName}; default spiffe://<trust-domain>/humans/{idp}/{externalId}).")
-		cmd.Flags().StringArrayVar(&domainRootAdmins, "domain-root-admin", nil,
-			"SPIFFE ID allowed to create top-level domains and administer every domain (repeatable). Enforced only with --require-auth; below the top level, a domain's own admins (set at creation or through POST /v1/domains/{name}/admins) administer it and every domain under it.")
 		cmd.Flags().StringVar(&bundleSigningKeyFile, "policy-bundle-signing-key", "",
 			"ECDSA P-256 private key (PEM) that signs every policy bundle served to node agents, so they can verify it with --policy-bundle-key independently of TLS. Every replica must use the same key.")
 		cmd.Flags().StringArrayVar(&decisionRecorders, "decision-recorder", nil,
@@ -1081,6 +1096,27 @@ func loadPolicyDir(pdp *policy.Engine, dir string, role api.Role) error {
 		return nil
 	}
 	return pdp.LoadDir(dir)
+}
+
+// parseJoinTokenPrefixes checks --join-token-id-prefix: each must be a
+// path in the trust domain ending in '/', so a prefix matches whole path
+// segments (spiffe://td/nodes/ does not match spiffe://td/nodesX).
+func parseJoinTokenPrefixes(specs []string, trustDomain string) ([]string, error) {
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		s = strings.TrimSpace(s)
+		id, err := spiffeid.FromString(strings.TrimSuffix(s, "/"))
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("--join-token-id-prefix %q: %w", s, err)
+		case !strings.HasSuffix(s, "/") || id.Path() == "":
+			return nil, fmt.Errorf("--join-token-id-prefix %q must be a path ending in '/', e.g. spiffe://%s/nodes/", s, trustDomain)
+		case id.TrustDomain().Name() != trustDomain:
+			return nil, fmt.Errorf("--join-token-id-prefix %q is not in trust domain %q", s, trustDomain)
+		}
+		out = append(out, id.String()+"/")
+	}
+	return out, nil
 }
 
 // parseUIProxies checks the --ui-proxy flags against the rest of the

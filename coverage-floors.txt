@@ -16,3 +16,4 @@ github.com/dyokto/omega/internal/agent/workloadapi 43
 github.com/dyokto/omega/internal/agent/attestor 70
 github.com/dyokto/omega/internal/agent/attestor/k8s 95
 github.com/dyokto/omega/internal/agent/localpdp 73
+github.com/dyokto/omega/internal/agent/enroll 78

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -253,6 +254,29 @@ func (l *refusalLimiter) allow(caller string, now time.Time) (bool, int) {
 	}
 	l.callers[caller] = &refusalState{until: now.Add(l.window)}
 	return true, suppressed
+}
+
+// auditLimited appends ev, with payload, as a refusal under key at most
+// once per refusalAuditWindow; the row after a quiet spell carries the
+// count of refusals suppressed in between. It is for refusals on routes
+// an unauthenticated caller can reach, where every attempt appending a
+// row would let anyone grow the audit chain at will. key must come from
+// a bounded set (a fixed name per kind of refusal).
+func (s *Server) auditLimited(ctx context.Context, key string, ev storage.AuditEvent, payload map[string]any) {
+	ok, suppressed := s.refusals.allow(key, time.Now())
+	if !ok {
+		// The chain keeps one row per window, so the log is the only
+		// place a suppressed attempt and its error show up.
+		slog.Warn("refusal not audited (rate-limited)", "kind", ev.Kind, "key", strings.ReplaceAll(key, "\x00", " "), "payload", payload)
+		return
+	}
+	if suppressed > 0 {
+		payload["suppressed"] = suppressed
+	}
+	ev.Payload = mustJSON(payload)
+	if err := s.appendAudit(ctx, ev); err != nil {
+		s.refusals.unrecorded(key, suppressed+1, !errors.Is(err, storage.ErrNotLeader))
+	}
 }
 
 // unrecorded keeps n refusals for the next row when the audit row could

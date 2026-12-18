@@ -43,11 +43,14 @@ spec:
             {{- if not (has $role (list "" "identity" "policy")) }}
             {{- fail (printf "server.role %q must be empty (both roles), identity or policy" $role) }}
             {{- end }}
-            {{- if and (eq $role "identity") (or .Values.server.domainRootAdmins .Values.server.decisionRecorders .Values.server.policyBundleSigningKeySecret .Values.server.scimProviders) }}
-            {{- fail "server.domainRootAdmins, decisionRecorders, policyBundleSigningKeySecret and scimProviders belong to the policy role; set them in the release with server.role=policy" }}
+            {{- if and (eq $role "identity") (or .Values.server.decisionRecorders .Values.server.policyBundleSigningKeySecret .Values.server.scimProviders) }}
+            {{- fail "server.decisionRecorders, policyBundleSigningKeySecret and scimProviders belong to the policy role; set them in the release with server.role=policy" }}
             {{- end }}
             {{- if and (eq $role "policy") (ne .Values.server.ca.backend "disk") }}
             {{- fail "server.ca belongs to the identity role; the policy role has no CA" }}
+            {{- end }}
+            {{- if and (eq $role "policy") .Values.server.joinTokenIdPrefixes }}
+            {{- fail "server.joinTokenIdPrefixes belongs to the identity role, which serves join tokens; set it in the release with server.role=identity" }}
             {{- end }}
             {{- if and $role .Values.server.uiProxy.proxies }}
             {{- fail "server.uiProxy needs both roles in one server; leave server.role empty" }}
@@ -80,6 +83,9 @@ spec:
             {{- end }}
             {{- range .Values.server.domainRootAdmins }}
             - --domain-root-admin={{ . }}
+            {{- end }}
+            {{- range .Values.server.joinTokenIdPrefixes }}
+            - --join-token-id-prefix={{ . }}
             {{- end }}
             {{- range .Values.server.decisionRecorders }}
             - {{ printf "--decision-recorder=%s" . | quote }}

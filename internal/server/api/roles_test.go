@@ -60,6 +60,8 @@ func TestRoleLimitsRoutes(t *testing.T) {
 		{"POST", "/v1/svid"},
 		{"POST", "/v1/svid/jwt"},
 		{"POST", "/v1/attest/k8s"},
+		{"POST", "/v1/attest/join-token"},
+		{"POST", "/v1/join-tokens"},
 		{"GET", "/v1/bundle"},
 		{"GET", "/v1/spiffe-bundle"},
 		{"GET", "/v1/jwt/bundle"},

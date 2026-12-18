@@ -54,6 +54,7 @@ Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare
 | Groups | Groups owned by a domain, with memberships that can expire; policies use `principal in Group::"media:oncall"` | [groups.md](docs/groups.md) |
 | People | OIDC IdP federation, and users and groups pushed from an identity provider over SCIM 2.0 | [scim.md](docs/scim.md) |
 | AI agents | RFC 8693 token exchange and the ID-JAG grant on `POST /oauth2/token`, issuing RFC 9068 access tokens with the person in `sub` and the agents in nested `act`, optionally DPoP-bound | [id-jag.md](docs/id-jag.md) |
+| Agent enrolment | Single-use join tokens (`omega join-token create`) that an agent on a machine with no platform identity redeems for its own SVID, then renews | [join-token.md](docs/join-token.md) |
 | Local decisions | The node agent decides from a synced copy of the policy, keeps working through a control-plane outage for a bounded time, and records every decision centrally | [local-pdp.md](docs/local-pdp.md) |
 | Federation | SPIFFE trust bundle exchange (`--federate-with`) | [conformance-spiffe.md](docs/conformance-spiffe.md) |
 | Audit | Hash-chained log with webhook and OTLP forwarding, checked with `omega audit verify` | [audit.md](docs/audit.md) |
@@ -138,6 +139,7 @@ The server, agent and operator run independently, so each can be scaled or repla
 | GET, POST, DELETE, PUT | `/v1/domains/{name}/groups/...` | Groups and members |
 | POST | `/v1/svid`, `/v1/svid/jwt` | Issue an X.509-SVID from a CSR, or a JWT-SVID |
 | POST | `/v1/attest/k8s` | Kubernetes ServiceAccount token + CSR to X.509-SVID |
+| POST | `/v1/join-tokens`, `/v1/attest/join-token` | Create a single-use join token; redeem it + CSR for an X.509-SVID |
 | POST | `/v1/attest/aws-iid` | EC2 instance identity document + CSR to X.509-SVID ([docs](docs/attest-aws-iid.md)) |
 | GET | `/v1/bundle`, `/v1/spiffe-bundle` | Trust bundle |
 | POST | `/v1/oidc/exchange` | External OIDC ID token to JWT-SVID |

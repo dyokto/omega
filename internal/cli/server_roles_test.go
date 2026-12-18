@@ -47,17 +47,20 @@ func TestServerRoleFlagsPartitionTheCombinedSet(t *testing.T) {
 			union = append(union, n)
 		}
 	}
+	if !slices.Contains(ident, "domain-root-admin") || !slices.Contains(pol, "domain-root-admin") {
+		t.Error("--domain-root-admin creates join tokens on the identity role and administers domains on the policy role, so both need it")
+	}
 	union = append(union, "ui-proxy", "ui-proxy-audience", "ui-proxy-max-token-ttl", "agent-scope")
 	slices.Sort(union)
 	if !slices.Equal(all, union) {
 		t.Fatalf("combined flags %v\n!= identity + policy + ui-proxy + agent-scope %v", all, union)
 	}
-	for _, n := range []string{"ca-backend", "identity-source", "federate-with", "oidc-idp", "id-jag-idp", "k8s-attest", "token-exchange-audience"} {
+	for _, n := range []string{"ca-backend", "identity-source", "federate-with", "oidc-idp", "id-jag-idp", "k8s-attest", "token-exchange-audience", "join-token-id-prefix"} {
 		if slices.Contains(pol, n) {
 			t.Errorf("--%s is an identity flag but the policy role has it", n)
 		}
 	}
-	for _, n := range []string{"scim-idp", "domain-root-admin", "decision-recorder", "policy-bundle-signing-key", "authzen-search-entity-store"} {
+	for _, n := range []string{"scim-idp", "decision-recorder", "policy-bundle-signing-key", "authzen-search-entity-store"} {
 		if slices.Contains(ident, n) {
 			t.Errorf("--%s is a policy flag but the identity role has it", n)
 		}

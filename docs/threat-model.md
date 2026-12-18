@@ -166,12 +166,28 @@ open CA. This is the threat the startup warning names.
   key and lock the real agent out until a stop and start; require
   IMDSv2 with a hop limit of 1 and see
   [docs/attest-aws-iid.md](attest-aws-iid.md#limits).
+  `POST /v1/attest/join-token` redeems a single-use token that only a
+  `--domain-root-admin` can create, for a SPIFFE ID under
+  `--join-token-id-prefix` that is not a root admin or `--ui-proxy`
+  ([ADR 0027](adr/0027-join-token-attestor.md)). Refusals on the k8s,
+  OIDC exchange and join token paths are recorded at most once a minute
+  per kind, so an unauthenticated caller cannot grow the audit chain at
+  will. Those deny rows are therefore a sample, not a record of every
+  attempt: a row carries its own attempt's error and a count of the
+  ones suppressed before it, and a real forged-token attempt can hide
+  behind a burst of junk. The server logs every suppressed refusal with
+  its error at `WARN`; keep those logs if you need the full record. A stored
+  join token is protected against a database writer only with
+  `--audit-hmac-key-file`; without it a written row is redeemable (T2).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega
   prints a warning at startup in that configuration. Reaching the
   listener is therefore part of the trust boundary until the flag is
-  set; bind to loopback or a private network in the meantime.
+  set; bind to loopback or a private network in the meantime. A join
+  token is a bearer credential until it is redeemed or expires (at
+  most 24 hours, 10 minutes by default): whoever presents it first
+  gets its identity.
 - Residual risk with `--agent-scope`: an agent whose key is stolen
   yields every identity in its scope, including IDs no workload holds,
   since the server keeps no list of workloads. Agent identities,
@@ -189,7 +205,7 @@ open CA. This is the threat the startup warning names.
   audit row.
 - Out-of-tree mitigation: restrict who can reach `--http-addr` at the
   network layer (NetworkPolicy, security group, mesh authorization).
-- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
+- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid`, `POST /v1/attest/join-token` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
 
 ### S4: Obtaining another workload's identity through the SPIFFE CSI driver
 

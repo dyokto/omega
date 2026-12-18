@@ -59,6 +59,7 @@ type Server struct {
 	exchangeAudiences     []string
 	k8sAttestor           *attest.K8sAttestor
 	k8sSVIDTemplate       string
+	joinTokenPrefixes     []string
 	awsIIDAttestor        *attest.AWSIIDAttestor
 	awsIIDTemplate        string
 	oidc                  *oidc.Registry
@@ -354,8 +355,9 @@ func (s *Server) Handler() http.Handler {
 	if s.role&RoleIdentity != 0 {
 		handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
 		// The attestation enrollment paths (POST /v1/attest/k8s,
-		// POST /v1/attest/aws-iid and POST /v1/oidc/exchange) carry their
-		// own platform-rooted / external-IdP proof and are how a workload
+		// POST /v1/attest/aws-iid, POST /v1/attest/join-token and
+		// POST /v1/oidc/exchange) carry their own platform-rooted,
+		// server-issued or external-IdP proof and are how a workload
 		// obtains its *first* SVID, so they are gated by the leader check
 		// only, not by requireSPIFFEAuth -
 		// requiring an Omega client SVID here would break the bootstrap
@@ -363,6 +365,10 @@ func (s *Server) Handler() http.Handler {
 		// identity from validated input, never a caller-asserted spiffe_id.
 		handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
 		handle("POST /v1/attest/aws-iid", issuingOnly(leaderOnly(s.attestAWSIID)))
+		handle("POST /v1/attest/join-token", issuingOnly(leaderOnly(s.attestJoinToken)))
+		// A join token is worth an SVID, so creating one is an issuance-side
+		// write: only a --domain-root-admin may under --require-auth.
+		handle("POST /v1/join-tokens", issuingOnly(gated(s.createJoinToken)))
 		handle("GET /v1/bundle", s.getBundle)
 		handle("GET /v1/spiffe-bundle", s.getSPIFFEBundle)
 		handle("POST /v1/svid/jwt", issuingOnly(gated(s.issueJWTSVID)))
@@ -844,11 +850,10 @@ func (s *Server) attestK8s(w http.ResponseWriter, r *http.Request) {
 		// it is not a security event, and counting it as deny would
 		// skew the rejection rate operators chart against).
 		if errors.Is(err, attest.ErrTokenRejected) {
-			s.audit(r.Context(), storage.AuditEvent{
-				Kind:     "attest.k8s",
-				Decision: "deny",
-				Payload:  mustJSON(map[string]string{"error": err.Error()}),
-			})
+			// Reachable without a client certificate: at most one deny
+			// row per window (auditLimited).
+			s.auditLimited(r.Context(), "attest.k8s\x00rejected", storage.AuditEvent{Kind: "attest.k8s", Decision: "deny"},
+				map[string]any{"error": err.Error()})
 			writeErr(w, http.StatusUnauthorized, err)
 			return
 		}

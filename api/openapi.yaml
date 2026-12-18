@@ -481,6 +481,94 @@ paths:
         "503":
           $ref: "#/components/responses/NotLeader"
 
+  /v1/join-tokens:
+    post:
+      tags: [attest, leader-only]
+      operationId: createJoinToken
+      summary: Create a single-use join token for one SPIFFE ID.
+      description: |
+        An agent redeems the token once at `POST /v1/attest/join-token`
+        for an X.509-SVID with `spiffe_id`. Under `--require-auth` only
+        a caller listed with `--domain-root-admin` may create one, and
+        only once the server has a `--join-token-id-prefix`; without
+        `--require-auth` the route is open, as `POST /v1/svid` is.
+        `spiffe_id` must be under a `--join-token-id-prefix` when one is
+        set, and may not be a `--domain-root-admin` or `--ui-proxy` ID
+        (403). The token
+        is returned once: the server stores only its SHA-256 (`id`).
+        The token row and its `join_token.create` audit row commit in
+        one transaction; a refusal is audited as `deny`. Returns `501`
+        in `spire-upstream` identity mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateJoinTokenRequest"
+      responses:
+        "201":
+          description: Token created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateJoinTokenResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: No verified client SVID (with `--require-auth`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/NotLeader"
+
+  /v1/attest/join-token:
+    post:
+      tags: [attest, leader-only]
+      operationId: attestJoinToken
+      summary: Redeem a join token for an X.509-SVID.
+      description: |
+        An enrolment path: it needs no client SVID, also under
+        `--require-auth` (with `--client-cert-optional`). The CSR is
+        checked first, so a malformed request does not spend the token.
+        The token is deleted together with its `attest.join_token` `ok`
+        audit row, before issuance, and the SVID is for the SPIFFE ID
+        the token was created for; `error` is recorded if issuance then
+        fails. The identity rules of `POST /v1/join-tokens` are checked
+        again (403, token left unspent). Refusals (unknown or expired
+        token, a row that fails its MAC check, a refused identity) are
+        recorded as `deny` at most once a minute per kind, with a
+        `suppressed` count. Returns `501` in `spire-upstream` identity
+        mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinTokenAttestRequest"
+      responses:
+        "200":
+          description: Issued SVID and the token's SPIFFE ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinTokenAttestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: The token is unknown, expired or already used.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /v1/attest/aws-iid:
     post:
       tags: [attest, leader-only]
@@ -2489,6 +2577,67 @@ components:
             SPIFFE ID rendered from the server's
             `--k8s-svid-template` against the validated
             `(namespace, serviceaccount[, podname])` triple.
+        svid:
+          type: string
+          description: PEM-encoded leaf certificate.
+        bundle:
+          type: string
+          description: PEM-encoded trust anchor bundle.
+        expires_at:
+          type: string
+          format: date-time
+
+    CreateJoinTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [spiffe_id]
+      properties:
+        spiffe_id:
+          type: string
+          description: The SPIFFE ID the token is redeemed for; must be in the server's trust domain.
+        ttl_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 600
+          description: How long the token can be redeemed.
+
+    CreateJoinTokenResponse:
+      type: object
+      additionalProperties: false
+      required: [token, id, spiffe_id, expires_at]
+      properties:
+        token:
+          type: string
+          description: The token, 32 random bytes in unpadded base64url. Shown only in this response.
+        id:
+          type: string
+          description: Hex SHA-256 of the token, as the server stores it and as audit rows name it.
+        spiffe_id:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    JoinTokenAttestRequest:
+      type: object
+      additionalProperties: false
+      required: [token, csr]
+      properties:
+        token:
+          type: string
+        csr:
+          type: string
+          description: PEM-encoded x509 `CERTIFICATE REQUEST`.
+
+    JoinTokenAttestResponse:
+      type: object
+      additionalProperties: false
+      required: [spiffe_id, svid, bundle, expires_at]
+      properties:
+        spiffe_id:
+          type: string
+          description: The SPIFFE ID the token was created for.
         svid:
           type: string
           description: PEM-encoded leaf certificate.

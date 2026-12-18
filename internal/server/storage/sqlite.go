@@ -287,6 +287,15 @@ func (s *Store) schemaDDL() []string {
 			   updated_by TEXT   NOT NULL DEFAULT '',
 			   updated_at BIGINT NOT NULL
 			 )`,
+			`CREATE TABLE IF NOT EXISTS join_tokens (
+			   id         TEXT   PRIMARY KEY,
+			   spiffe_id  TEXT   NOT NULL,
+			   created_by TEXT   NOT NULL DEFAULT '',
+			   created_at BIGINT NOT NULL,
+			   expires_at BIGINT NOT NULL,
+			   key_id     TEXT   NOT NULL DEFAULT '',
+			   mac        TEXT   NOT NULL DEFAULT ''
+			 )`,
 		}
 	}
 	return []string{
@@ -411,6 +420,15 @@ func (s *Store) schemaDDL() []string {
 		   created_at INTEGER NOT NULL,
 		   updated_by TEXT    NOT NULL DEFAULT '',
 		   updated_at INTEGER NOT NULL
+		 )`,
+		`CREATE TABLE IF NOT EXISTS join_tokens (
+		   id         TEXT    PRIMARY KEY,
+		   spiffe_id  TEXT    NOT NULL,
+		   created_by TEXT    NOT NULL DEFAULT '',
+		   created_at INTEGER NOT NULL,
+		   expires_at INTEGER NOT NULL,
+		   key_id     TEXT    NOT NULL DEFAULT '',
+		   mac        TEXT    NOT NULL DEFAULT ''
 		 )`,
 	}
 }

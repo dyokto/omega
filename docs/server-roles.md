@@ -29,10 +29,10 @@ flowchart LR
 | Role | Routes |
 | --- | --- |
 | both | `/healthz`, `/v1/leader`, `/metrics`, `GET /v1/audit`, `GET /v1/audit/verify` |
-| identity | `/v1/svid`, `/v1/svid/jwt`, `/v1/attest/k8s`, `/v1/oidc/exchange`, `/v1/token/exchange`, `/oauth2/token`, `/v1/bundle`, `/v1/spiffe-bundle`, `/v1/jwt/bundle`, `/v1/federation/bundles`, `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server` |
+| identity | `/v1/svid`, `/v1/svid/jwt`, `/v1/attest/k8s`, `/v1/attest/join-token`, `/v1/join-tokens`, `/v1/oidc/exchange`, `/v1/token/exchange`, `/oauth2/token`, `/v1/bundle`, `/v1/spiffe-bundle`, `/v1/jwt/bundle`, `/v1/federation/bundles`, `/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server` |
 | policy | `/v1/domains/...`, `/scim/v2/...`, `/access/v1/...`, `/v1/policies/...`, `/v1/policy/bundle`, `/v1/audit/decisions`, `/.well-known/authzen-configuration` |
 
-A route of the other role answers `404`. Each role accepts only its own flags, so `omega server policy --ca-backend=vault-pki` fails at startup instead of being ignored; `omega server identity --help` and `omega server policy --help` list them.
+A route of the other role answers `404`. Each role accepts only its own flags, so `omega server policy --ca-backend=vault-pki` fails at startup instead of being ignored; `omega server identity --help` and `omega server policy --help` list them. `--domain-root-admin` is on both: it administers domains on the policy role and creates [join tokens](join-token.md) on the identity role.
 
 ## Run them apart
 
