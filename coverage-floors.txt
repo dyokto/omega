@@ -4,7 +4,7 @@
 # so storage reads lower locally than in CI.
 total 68
 github.com/dyokto/omega/internal/server/api 87
-github.com/dyokto/omega/internal/server/attest 94
+github.com/dyokto/omega/internal/server/attest 96
 github.com/dyokto/omega/internal/server/audit 85
 github.com/dyokto/omega/internal/server/federation 78
 github.com/dyokto/omega/internal/server/identity 85

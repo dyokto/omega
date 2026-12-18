@@ -141,6 +141,7 @@ The server, agent and operator run independently, so each can be scaled or repla
 | POST | `/v1/attest/k8s` | Kubernetes ServiceAccount token + CSR to X.509-SVID |
 | POST | `/v1/join-tokens`, `/v1/attest/join-token` | Create a single-use join token; redeem it + CSR for an X.509-SVID |
 | POST | `/v1/attest/aws-iid` | EC2 instance identity document + CSR to X.509-SVID ([docs](docs/attest-aws-iid.md)) |
+| POST | `/v1/attest/azure-msi` | Azure managed identity access token + CSR to X.509-SVID ([docs](docs/attest-azure-msi.md)) |
 | GET | `/v1/bundle`, `/v1/spiffe-bundle` | Trust bundle |
 | POST | `/v1/oidc/exchange` | External OIDC ID token to JWT-SVID |
 | POST | `/v1/token/exchange` | RFC 8693 token exchange |

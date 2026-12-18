@@ -82,3 +82,35 @@ func checkAttestTemplate(flag, template string, td spiffeid.TrustDomain, render 
 func renderSampleAWSIID(template string) (string, error) {
 	return attest.RenderAWSIIDSPIFFEID(template, &attest.AWSIIDClaims{AccountID: "111122223333", Region: "us-east-1", InstanceID: "i-0123456789abcdef0"})
 }
+
+// buildAzureMSIAttestor turns the --azure-msi-* flags into an attestor.
+func buildAzureMSIAttestor(tenants, audiences []string, authority, template string) (*attest.AzureMSIAttestor, error) {
+	if err := attest.CheckAzureMSITemplate(template); err != nil {
+		return nil, fmt.Errorf("--azure-msi-svid-template: %w", err)
+	}
+	trim := func(in []string) []string {
+		var out []string
+		for _, v := range in {
+			if v = strings.TrimSpace(v); v != "" {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	t, a := trim(tenants), trim(audiences)
+	if len(t) == 0 {
+		return nil, errors.New("--azure-msi-tenant is required (the Microsoft Entra tenant IDs whose managed identities may enroll)")
+	}
+	if len(a) == 0 {
+		return nil, errors.New("--azure-msi-audience is required (the application ID URI or client ID managed identities request tokens for); without it a token for any resource, such as Azure Resource Manager, would be accepted")
+	}
+	return attest.NewAzureMSIAttestor(attest.AzureMSIConfig{Tenants: t, Audiences: a, Authority: authority})
+}
+
+func renderSampleAzureMSI(template string) (string, error) {
+	return attest.RenderAzureMSISPIFFEID(template, &attest.AzureMSIClaims{
+		TenantID: "00000000-0000-4000-8000-000000000001", ObjectID: "00000000-0000-4000-8000-000000000002",
+		SubscriptionID: "00000000-0000-4000-8000-000000000003", ResourceGroup: "rg",
+		ResourceProvider: "Microsoft.ManagedIdentity", ResourceType: "userAssignedIdentities", ResourceName: "id",
+	})
+}

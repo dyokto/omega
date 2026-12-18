@@ -179,6 +179,15 @@ open CA. This is the threat the startup warning names.
   its error at `WARN`; keep those logs if you need the full record. A stored
   join token is protected against a database writer only with
   `--audit-hmac-key-file`; without it a written row is redeemable (T2).
+  `POST /v1/attest/azure-msi` validates a Microsoft Entra ID access
+  token against the tenant's published keys and requires omega's own
+  audience and an `xms_mirid` claim, which Entra puts only in
+  managed-identity tokens, so neither a token the workload sent to
+  another Azure service nor a client-credentials token of an ordinary
+  service principal enrolls
+  ([ADR 0030](adr/0030-server-side-azure-managed-identity-attestation.md));
+  until it expires the token can enroll again
+  ([docs/attest-azure-msi.md](attest-azure-msi.md#limits)).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega
@@ -205,7 +214,7 @@ open CA. This is the threat the startup warning names.
   audit row.
 - Out-of-tree mitigation: restrict who can reach `--http-addr` at the
   network layer (NetworkPolicy, security group, mesh authorization).
-- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid`, `POST /v1/attest/join-token` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
+- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid`, `POST /v1/attest/join-token`, `POST /v1/attest/azure-msi` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
 
 ### S4: Obtaining another workload's identity through the SPIFFE CSI driver
 

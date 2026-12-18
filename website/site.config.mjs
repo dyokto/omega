@@ -42,6 +42,7 @@ export default {
     { src: 'docs/audit.md', slug: 'audit', title: 'Audit chain', group: 'Guides' },
     { src: 'docs/server-roles.md', slug: 'server-roles', group: 'Guides' },
     { src: 'docs/attest-aws-iid.md', slug: 'attest-aws-iid', title: 'AWS instance identity', group: 'Guides' },
+    { src: 'docs/attest-azure-msi.md', slug: 'attest-azure-msi', title: 'Azure managed identity', group: 'Guides' },
     { src: 'docs/observability.md', slug: 'observability', group: 'Guides' },
     { src: 'charts/omega/README.md', slug: 'helm-chart', title: 'Helm chart', group: 'Guides' },
     { src: 'ui/README.md', slug: 'ui', title: 'Admin dashboard', group: 'Guides' },

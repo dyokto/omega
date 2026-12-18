@@ -116,6 +116,11 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 		awsIIDAccounts             []string
 		awsIIDMaxAge               time.Duration
 		awsIIDSVIDTemplate         string
+		azureMSIAttestEnable       bool
+		azureMSITenants            []string
+		azureMSIAudiences          []string
+		azureMSIAuthority          string
+		azureMSISVIDTemplate       string
 		auditOTLPEndpoint          string
 		auditOTLPInsecure          bool
 		auditOTLPHeaders           []string
@@ -731,6 +736,19 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 					awsIIDSVIDTemplate, attestor.Regions(), awsIIDAccounts, awsIIDMaxAge)
 			}
 
+			if azureMSIAttestEnable {
+				attestor, err := buildAzureMSIAttestor(azureMSITenants, azureMSIAudiences, azureMSIAuthority, azureMSISVIDTemplate)
+				if err != nil {
+					return fmt.Errorf("azure-msi-attest: %w", err)
+				}
+				if err := checkAttestTemplate("--azure-msi-svid-template", azureMSISVIDTemplate, ca.TrustDomain(), renderSampleAzureMSI); err != nil {
+					return fmt.Errorf("azure-msi-attest: %w", err)
+				}
+				apiServer = apiServer.WithAzureMSIAttestor(attestor, azureMSISVIDTemplate)
+				fmt.Fprintf(os.Stderr, "omega server: azure msi attestor enabled (template=%s, tenants=%v, audiences=%v)\n",
+					azureMSISVIDTemplate, attestor.Tenants(), azureMSIAudiences)
+			}
+
 			tlsConf, err := buildServerTLS(tlsCertFile, tlsKeyFile, clientCAFile, clientCertOptional)
 			if err != nil {
 				return err
@@ -1029,6 +1047,17 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 		cmd.Flags().StringVar(&awsIIDSVIDTemplate, "aws-iid-svid-template",
 			"spiffe://omega.local/aws/{account_id}/{region}/{instance_id}",
 			"SPIFFE ID template for AWS-attested SVIDs. Placeholders: {account_id}, {region}, {instance_id}. The rendered ID must lie in --trust-domain.")
+		cmd.Flags().BoolVar(&azureMSIAttestEnable, "azure-msi-attest", false,
+			"enable the POST /v1/attest/azure-msi endpoint: an Azure managed identity presents a Microsoft Entra ID access token + CSR, omega validates the token against the tenant's published keys and issues an X.509-SVID.")
+		cmd.Flags().StringSliceVar(&azureMSITenants, "azure-msi-tenant", nil,
+			"Microsoft Entra tenant ID whose managed identities may enroll (repeat or comma-separate). Required with --azure-msi-attest.")
+		cmd.Flags().StringSliceVar(&azureMSIAudiences, "azure-msi-audience", nil,
+			"audience the token must carry: the application ID URI or client ID of the app registration that stands for omega (repeat to allow more than one). Required with --azure-msi-attest.")
+		cmd.Flags().StringVar(&azureMSIAuthority, "azure-msi-authority", attest.DefaultAzureAuthority,
+			"Microsoft Entra authority host the tenant metadata and keys are read from; change it for a sovereign cloud.")
+		cmd.Flags().StringVar(&azureMSISVIDTemplate, "azure-msi-svid-template",
+			"spiffe://omega.local/azure/{tenant_id}/{object_id}",
+			"SPIFFE ID template for Azure-attested SVIDs. Placeholders: {tenant_id}, {object_id}, and from xms_mirid {subscription_id}, {resource_group}, {resource_provider}, {resource_type}, {resource_name}; {resource_name} needs the other four. The rendered ID must lie in --trust-domain.")
 		cmd.Flags().StringArrayVar(&tokenExchangeAudiences, "token-exchange-audience", []string{api.DefaultTokenExchangeAudience},
 			"audience that marks a token as issued for POST /v1/token/exchange (repeatable). The actor token must carry one, and so must "+
 				"the subject token unless the actor already holds it. --issuer-url is always accepted too.")
