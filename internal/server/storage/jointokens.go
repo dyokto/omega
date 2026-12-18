@@ -116,6 +116,18 @@ func (s *Store) ConsumeJoinToken(ctx context.Context, id string, now time.Time, 
 	if !s.IsLeader() {
 		return JoinToken{}, AuditEvent{}, ErrNotLeader
 	}
+	// The route needs no client certificate, so look the token up
+	// before taking auditMu: an unknown token is refused without
+	// queueing behind audit writes or opening a write transaction. The
+	// locked delete below still decides who spends a token that exists.
+	var one int
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM join_tokens WHERE id = ?`), id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return JoinToken{}, AuditEvent{}, ErrJoinTokenInvalid
+	}
+	if err != nil {
+		return JoinToken{}, AuditEvent{}, fmt.Errorf("query join token: %w", err)
+	}
 	auditMu.Lock()
 	defer auditMu.Unlock()
 	t, ev, err := s.consumeJoinToken(ctx, id, now, redeem)
