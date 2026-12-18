@@ -503,6 +503,16 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 	if std.Issuer != c.cfg.Issuer {
 		return nil, fmt.Errorf("oidc: idp %q: iss mismatch (token=%q config=%q)", c.cfg.Name, std.Issuer, c.cfg.Issuer)
 	}
+	// OIDC Core §2 makes sub, exp and iat REQUIRED (so does the ID-JAG
+	// draft); go-jose checks exp only when it is present.
+	switch {
+	case std.Subject == "":
+		return nil, fmt.Errorf("oidc: idp %q: token has no sub", c.cfg.Name)
+	case std.Expiry == nil:
+		return nil, fmt.Errorf("oidc: idp %q: token has no exp", c.cfg.Name)
+	case std.IssuedAt == nil:
+		return nil, fmt.Errorf("oidc: idp %q: token has no iat", c.cfg.Name)
+	}
 	if err := std.ValidateWithLeeway(jwt.Expected{
 		AnyAudience: jwt.Audience(c.cfg.Audiences),
 		Time:        c.now(),
