@@ -146,9 +146,10 @@ func TestAttestAzureMSI(t *testing.T) {
 		wantStatus int
 		wantID     string
 		wantAudit  string
-		// unverified: refused before the signature verified, so
-		// counted in omega_attest_unverified_total and not audited.
-		unverified bool
+		// untrusted: not shown to come from an allowed tenant, so
+		// counted in omega_attest_refusals_unaudited_total and not
+		// audited.
+		untrusted bool
 	}{
 		{name: "object id", template: "spiffe://omega.local/azure/{tenant_id}/{object_id}", wantStatus: http.StatusOK,
 			wantID: "spiffe://omega.local/azure/" + msiTenant + "/" + msiObjectID, wantAudit: "ok"},
@@ -157,7 +158,7 @@ func TestAttestAzureMSI(t *testing.T) {
 		{name: "wrong audience", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { c["aud"] = "https://management.azure.com/" },
 			wantStatus: http.StatusUnauthorized, wantAudit: "deny"},
 		{name: "tenant not allowed", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { c["tid"] = "00000000-0000-4000-8000-0000000000ff" },
-			wantStatus: http.StatusUnauthorized, unverified: true},
+			wantStatus: http.StatusUnauthorized, untrusted: true},
 		{name: "resource template without xms_mirid", template: "spiffe://omega.local/azure/{resource_group}/{object_id}", edit: func(c map[string]any) { delete(c, "xms_mirid") },
 			wantStatus: http.StatusBadRequest, wantAudit: "deny"},
 		{name: "template outside the trust domain", template: "spiffe://elsewhere.example/{object_id}", wantStatus: http.StatusBadRequest, wantAudit: "deny"},
@@ -172,8 +173,8 @@ func TestAttestAzureMSI(t *testing.T) {
 			if csr == "" {
 				csr = attestCSR(t)
 			}
-			unverified := metrics.AttestUnverified.WithLabelValues("azure_msi")
-			before := testutil.ToFloat64(unverified)
+			unaudited := metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi")
+			before := testutil.ToFloat64(unaudited)
 			status, raw := postAzureMSI(t, env.srv.URL, api.AzureMSIAttestRequest{Token: env.token(t, tc.edit), CSR: csr})
 			if status != tc.wantStatus {
 				t.Fatalf("status = %d, want %d (%s)", status, tc.wantStatus, raw)
@@ -190,10 +191,30 @@ func TestAttestAzureMSI(t *testing.T) {
 			if got := strings.Join(auditDecisions(t, env.store, "attest.azure_msi"), ","); got != tc.wantAudit {
 				t.Fatalf("audit = %q, want %q", got, tc.wantAudit)
 			}
-			if got, want := testutil.ToFloat64(unverified)-before, map[bool]float64{true: 1}[tc.unverified]; got != want {
-				t.Fatalf("omega_attest_unverified_total grew by %v, want %v", got, want)
+			if got, want := testutil.ToFloat64(unaudited)-before, map[bool]float64{true: 1}[tc.untrusted]; got != want {
+				t.Fatalf("omega_attest_refusals_unaudited_total grew by %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A looped token from an allowed tenant gets one deny row a minute; the
+// rest are counted.
+func TestAttestAzureMSILimitsDenyRowsPerIdentity(t *testing.T) {
+	env := newMSIEnv(t, "spiffe://omega.local/azure/{object_id}")
+	tok := env.token(t, func(c map[string]any) { c["aud"] = "https://management.azure.com/" })
+	unaudited := metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi")
+	before := testutil.ToFloat64(unaudited)
+	for range 3 {
+		if status, raw := postAzureMSI(t, env.srv.URL, api.AzureMSIAttestRequest{Token: tok, CSR: attestCSR(t)}); status != http.StatusUnauthorized {
+			t.Fatalf("status = %d (%s)", status, raw)
+		}
+	}
+	if got := strings.Join(auditDecisions(t, env.store, "attest.azure_msi"), ","); got != "deny" {
+		t.Fatalf("audit = %q, want one deny", got)
+	}
+	if got := testutil.ToFloat64(unaudited) - before; got != 2 {
+		t.Fatalf("omega_attest_refusals_unaudited_total grew by %v, want 2", got)
 	}
 }
 

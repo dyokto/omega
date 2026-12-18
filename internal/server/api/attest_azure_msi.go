@@ -48,38 +48,47 @@ func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	// refuse audits a failed enrollment as a deny: 401 for the token,
-	// 400 for a verified token that cannot be issued for (template,
-	// trust domain, CSR), 502 for the CA.
+	// refuse audits a failed enrollment of a token signed by an allowed
+	// tenant as a deny: 401 for the token, 400 for a token that cannot be
+	// issued for (template, trust domain, CSR), 502 for the CA. One
+	// identity gets at most one row a minute, so a looped token cannot
+	// grow the chain at will; the next row counts the ones held back.
 	refuse := func(status int, err error, claims *attest.AzureMSIClaims) {
-		payload := map[string]any{"error": err.Error(), "status": status}
-		if claims != nil {
-			payload["tenant_id"] = claims.TenantID
-			payload["object_id"] = claims.ObjectID
+		key := "attest.azure_msi\x00" + claims.TenantID + "/" + claims.ObjectID
+		if ok, suppressed := s.refusals.allow(key, time.Now()); ok {
+			payload := map[string]any{
+				"error": err.Error(), "status": status,
+				"tenant_id": claims.TenantID, "object_id": claims.ObjectID,
+			}
+			if suppressed > 0 {
+				payload["suppressed"] = suppressed
+			}
+			// The row is written even if the client has gone, as for the
+			// ok row.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+			defer cancel()
+			s.audit(ctx, storage.AuditEvent{Kind: "attest.azure_msi", Decision: "deny", Payload: mustJSON(payload)})
+		} else {
+			metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi").Inc()
 		}
-		// The row is written even if the client has gone, as for the ok row.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer cancel()
-		s.audit(ctx, storage.AuditEvent{Kind: "attest.azure_msi", Decision: "deny", Payload: mustJSON(payload)})
 		writeErr(w, status, err)
 	}
 	claims, err := s.azureMSIAttestor.Attest(r.Context(), req.Token)
 	if err != nil {
-		// A token whose signature never verified is counted, not
-		// audited: the endpoint takes no credential, so anyone could
+		// Entra ID being unreachable is a 502 and not a security event.
+		// A token not shown to come from an allowed tenant is counted,
+		// not audited: the endpoint takes no credential, so anyone could
 		// otherwise grow the audit chain without bound. Any other
-		// rejected token is a deny; Entra ID being unreachable is a 502
-		// and not a security event.
-		if errors.Is(err, attest.ErrMSITokenUnverified) {
-			metrics.AttestUnverified.WithLabelValues("azure_msi").Inc()
+		// rejected token is a deny.
+		switch {
+		case !errors.Is(err, attest.ErrMSITokenRejected):
+			writeErr(w, http.StatusBadGateway, err)
+		case claims == nil || errors.Is(err, attest.ErrMSITokenUntrusted):
+			metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi").Inc()
 			writeErr(w, http.StatusUnauthorized, err)
-			return
+		default:
+			refuse(http.StatusUnauthorized, err, claims)
 		}
-		if errors.Is(err, attest.ErrMSITokenRejected) {
-			refuse(http.StatusUnauthorized, err, nil)
-			return
-		}
-		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
 	idStr, err := attest.RenderAzureMSISPIFFEID(s.azureMSITemplate, claims)

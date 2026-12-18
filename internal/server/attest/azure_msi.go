@@ -26,12 +26,12 @@ import (
 // HTTP layer answers them with 502 and does not audit them as a deny.
 var ErrMSITokenRejected = errors.New("azure msi attest: token rejected")
 
-// ErrMSITokenUnverified wraps ErrMSITokenRejected for a token refused
-// before its signature verified: unparseable, oversized, from a tenant
-// or issuer not configured, with no known key, or with a bad signature.
-// Anyone can send one, so the HTTP layer counts these in a metric
-// instead of writing an audit row.
-var ErrMSITokenUnverified = fmt.Errorf("%w: signature not verified", ErrMSITokenRejected)
+// ErrMSITokenUntrusted wraps ErrMSITokenRejected for a token refused
+// before it was shown to come from an allowed tenant: unparseable,
+// oversized, from a tenant or issuer not configured, with no known key,
+// or with a bad signature. Anyone can send one, so the HTTP layer counts
+// these in a metric instead of writing an audit row.
+var ErrMSITokenUntrusted = fmt.Errorf("%w: not from an allowed tenant", ErrMSITokenRejected)
 
 var guidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
@@ -209,30 +209,34 @@ type azureClaims struct {
 // `iss`, unexpired, for one of the audiences, with `tid` equal to that
 // tenant and an `oid`. Tokens issued on behalf of a user (`scp` present,
 // or `idtyp` other than `app`) are refused.
+//
+// A rejected token whose signature verified comes back with its claims
+// as well as the error, so the caller can name the identity in the
+// audit row; any other error comes with nil claims.
 func (a *AzureMSIAttestor) Attest(ctx context.Context, token string) (*AzureMSIClaims, error) {
 	if a == nil {
 		return nil, errors.New("azure msi attest: attestor is nil (not configured)")
 	}
 	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("%w: token is empty", ErrMSITokenUnverified)
+		return nil, fmt.Errorf("%w: token is empty", ErrMSITokenUntrusted)
 	}
 	if len(token) > maxAzureTokenLen {
-		return nil, fmt.Errorf("%w: token is %d bytes, more than %d", ErrMSITokenUnverified, len(token), maxAzureTokenLen)
+		return nil, fmt.Errorf("%w: token is %d bytes, more than %d", ErrMSITokenUntrusted, len(token), maxAzureTokenLen)
 	}
 	parsed, err := jwt.ParseSigned(token, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse: %v", ErrMSITokenUnverified, err)
+		return nil, fmt.Errorf("%w: parse: %v", ErrMSITokenUntrusted, err)
 	}
 	var peek struct {
 		Issuer   string `json:"iss"`
 		TenantID string `json:"tid"`
 	}
 	if err := parsed.UnsafeClaimsWithoutVerification(&peek); err != nil {
-		return nil, fmt.Errorf("%w: read claims: %v", ErrMSITokenUnverified, err)
+		return nil, fmt.Errorf("%w: read claims: %v", ErrMSITokenUntrusted, err)
 	}
 	tenant, ok := a.tenants[strings.ToLower(peek.TenantID)]
 	if !ok {
-		return nil, fmt.Errorf("%w: tenant %q is not allowed", ErrMSITokenUnverified, clip(peek.TenantID))
+		return nil, fmt.Errorf("%w: tenant %q is not allowed", ErrMSITokenUntrusted, clip(peek.TenantID))
 	}
 	issuers, err := tenant.discover(ctx, a.http)
 	if err != nil {
@@ -246,10 +250,10 @@ func (a *AzureMSIAttestor) Attest(ctx context.Context, token string) (*AzureMSIC
 		}
 	}
 	if iss == nil {
-		return nil, fmt.Errorf("%w: issuer %q is not tenant %s's", ErrMSITokenUnverified, clip(peek.Issuer), tenant.id)
+		return nil, fmt.Errorf("%w: issuer %q is not tenant %s's", ErrMSITokenUntrusted, clip(peek.Issuer), tenant.id)
 	}
 	if len(parsed.Headers) != 1 || parsed.Headers[0].KeyID == "" {
-		return nil, fmt.Errorf("%w: token has no kid", ErrMSITokenUnverified)
+		return nil, fmt.Errorf("%w: token has no kid", ErrMSITokenUntrusted)
 	}
 	key, err := iss.key(ctx, a.http, parsed.Headers[0].KeyID)
 	if err != nil {
@@ -258,33 +262,35 @@ func (a *AzureMSIAttestor) Attest(ctx context.Context, token string) (*AzureMSIC
 	var std jwt.Claims
 	var c azureClaims
 	if err := parsed.Claims(key, &std, &c); err != nil {
-		return nil, fmt.Errorf("%w: signature: %v", ErrMSITokenUnverified, err)
+		return nil, fmt.Errorf("%w: signature: %v", ErrMSITokenUntrusted, err)
 	}
-	if std.Expiry == nil {
-		return nil, fmt.Errorf("%w: token has no exp", ErrMSITokenRejected)
-	}
-	if err := std.ValidateWithLeeway(jwt.Expected{
-		Issuer:      iss.issuer,
-		AnyAudience: jwt.Audience(a.audiences),
-		Time:        a.now(),
-	}, azureLeeway); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMSITokenRejected, err)
-	}
-	if !strings.EqualFold(c.TenantID, tenant.id) {
-		return nil, fmt.Errorf("%w: tid %q does not match the issuer's tenant", ErrMSITokenRejected, clip(c.TenantID))
-	}
-	if c.ObjectID == "" {
-		return nil, fmt.Errorf("%w: token has no oid", ErrMSITokenRejected)
-	}
-	if c.Scope != "" || (c.IDType != "" && c.IDType != "app") {
-		return nil, fmt.Errorf("%w: token was issued for a user, not a managed identity", ErrMSITokenRejected)
-	}
+	// From here the token is signed by an allowed tenant, and the claims
+	// go back with the error for the audit row.
 	out := &AzureMSIClaims{
 		TenantID:   tenant.id,
 		ObjectID:   c.ObjectID,
 		Issuer:     std.Issuer,
 		Audience:   std.Audience,
 		ResourceID: c.MIRID,
+	}
+	if std.Expiry == nil {
+		return out, fmt.Errorf("%w: token has no exp", ErrMSITokenRejected)
+	}
+	if err := std.ValidateWithLeeway(jwt.Expected{
+		Issuer:      iss.issuer,
+		AnyAudience: jwt.Audience(a.audiences),
+		Time:        a.now(),
+	}, azureLeeway); err != nil {
+		return out, fmt.Errorf("%w: %v", ErrMSITokenRejected, err)
+	}
+	if !strings.EqualFold(c.TenantID, tenant.id) {
+		return out, fmt.Errorf("%w: tid %q does not match the issuer's tenant", ErrMSITokenRejected, clip(c.TenantID))
+	}
+	if c.ObjectID == "" {
+		return out, fmt.Errorf("%w: token has no oid", ErrMSITokenRejected)
+	}
+	if c.Scope != "" || (c.IDType != "" && c.IDType != "app") {
+		return out, fmt.Errorf("%w: token was issued for a user, not a managed identity", ErrMSITokenRejected)
 	}
 	if r, ok := parseAzureResourceID(c.MIRID); ok {
 		out.SubscriptionID, out.ResourceGroup = r.subscription, r.group
@@ -398,7 +404,7 @@ func (i *azureIssuer) key(ctx context.Context, hc *http.Client, kid string) (*jo
 		}
 	}
 	if k == nil {
-		return nil, fmt.Errorf("%w: no key %q in %s", ErrMSITokenUnverified, clip(kid), i.jwksURI)
+		return nil, fmt.Errorf("%w: no key %q in %s", ErrMSITokenUntrusted, clip(kid), i.jwksURI)
 	}
 	return k, nil
 }

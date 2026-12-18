@@ -171,8 +171,8 @@ func TestAzureMSIAttest(t *testing.T) {
 		name    string
 		token   string
 		wantErr string
-		// signed: the error comes after the signature verified, so it
-		// is not ErrMSITokenUnverified.
+		// signed: the signature verified, so the error is not
+		// ErrMSITokenUntrusted and the claims come back with it.
 		signed bool
 	}{
 		{name: "v1.0 token", token: signMSIToken(t, k1, jose.RS256, "k1", f.claims(testTenant))},
@@ -218,8 +218,11 @@ func TestAzureMSIAttest(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
-			if got := errors.Is(err, ErrMSITokenUnverified); got == tc.signed {
-				t.Fatalf("errors.Is(err, ErrMSITokenUnverified) = %v for %v", got, err)
+			if got := errors.Is(err, ErrMSITokenUntrusted); got == tc.signed {
+				t.Fatalf("errors.Is(err, ErrMSITokenUntrusted) = %v for %v", got, err)
+			}
+			if (c != nil) != tc.signed {
+				t.Fatalf("claims = %+v with %v", c, err)
 			}
 		})
 	}
