@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,16 +132,18 @@ func TestJoinTokenCreateRejectsBadRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		req  api.CreateJoinTokenRequest
+		msg  string
 	}{
-		{"no spiffe id", api.CreateJoinTokenRequest{}},
-		{"not a spiffe id", api.CreateJoinTokenRequest{SPIFFEID: "https://omega.local/x"}},
-		{"other trust domain", api.CreateJoinTokenRequest{SPIFFEID: "spiffe://other.example/nodes/n1"}},
-		{"negative ttl", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: -1}},
-		{"ttl over the cap", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: int(api.MaxJoinTokenTTL/time.Second) + 1}},
-		{"ttl that overflows a duration", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: math.MaxInt64/int(time.Second) + 1}},
+		{"no spiffe id", api.CreateJoinTokenRequest{}, ""},
+		{"not a spiffe id", api.CreateJoinTokenRequest{SPIFFEID: "https://omega.local/x"}, ""},
+		{"other trust domain", api.CreateJoinTokenRequest{SPIFFEID: "spiffe://other.example/nodes/n1"}, ""},
+		{"negative ttl", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: -1}, ""},
+		{"ttl over the cap", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: int(api.MaxJoinTokenTTL/time.Second) + 1}, "ttl_seconds must be 0 (the default, 10m0s) or between 1 and 86400"},
+		{"ttl that overflows a duration", api.CreateJoinTokenRequest{SPIFFEID: joinNode, TTLSeconds: math.MaxInt64/int(time.Second) + 1}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, body := call(t, srv.Client(), "POST", srv.URL+"/v1/join-tokens", tc.req); code != http.StatusBadRequest {
+			code, body := call(t, srv.Client(), "POST", srv.URL+"/v1/join-tokens", tc.req)
+			if code != http.StatusBadRequest || !strings.Contains(string(body), tc.msg) {
 				t.Fatalf("%d %s", code, body)
 			}
 		})

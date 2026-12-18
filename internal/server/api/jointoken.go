@@ -137,7 +137,7 @@ func (s *Server) createJoinToken(w http.ResponseWriter, r *http.Request) {
 	// Bound the integer before converting, so a huge value cannot wrap
 	// around into the allowed range.
 	if req.TTLSeconds < 0 || req.TTLSeconds > int(MaxJoinTokenTTL/time.Second) {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("ttl_seconds must be between 1 and %d", int(MaxJoinTokenTTL/time.Second)))
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("ttl_seconds must be 0 (the default, %s) or between 1 and %d", DefaultJoinTokenTTL, int(MaxJoinTokenTTL/time.Second)))
 		return
 	}
 	ttl := DefaultJoinTokenTTL
