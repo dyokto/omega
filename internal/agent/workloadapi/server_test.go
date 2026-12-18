@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // generateFixtureBundlePEM produces a valid self-signed ECDSA CA
@@ -183,5 +186,25 @@ func TestCachedFetchJWTBundle_ErrorIsNotCached(t *testing.T) {
 	}
 	if got := hits.Load(); got < 2 {
 		t.Errorf("expected at least 2 HTTP attempts, got %d", got)
+	}
+}
+
+// A refusal from the control plane reaches the workload as
+// PermissionDenied, so it is not mistaken for an agent fault.
+func TestRequestSVIDRefusalIsPermissionDenied(t *testing.T) {
+	for code, want := range map[int]codes.Code{
+		http.StatusForbidden:           codes.PermissionDenied,
+		http.StatusUnauthorized:        codes.PermissionDenied,
+		http.StatusInternalServerError: codes.Internal,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "no", code)
+		}))
+		s := NewServer(srv.URL, nil)
+		_, _, err := s.requestSVID(context.Background(), "spiffe://omega.local/db")
+		srv.Close()
+		if got := status.Code(err); got != want {
+			t.Errorf("HTTP %d: got %v, want %v", code, got, want)
+		}
 	}
 }

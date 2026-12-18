@@ -12,7 +12,7 @@ End-to-end demo of `omega agent --k8s-workload-attestor`: a process in a pod get
 6. runs a pod in namespace `wl-demo` with service account `web`, also as root, that fetches an SVID over a hostPath socket, and asserts it is `spiffe://omega.local/k8s/wl-demo/web`, not the uid 0 mapping;
 7. checks the agent logged the pod's selectors (`k8s:ns:wl-demo`, `k8s:sa:web`, ...).
 
-The control plane runs without `--require-auth`, which is what the agent-side attestor needs: the agent requests SVIDs for the identities it attests. This is the self-issued development and evaluation path; see [ADR 0020](../../docs/adr/0020-agent-side-kubernetes-workload-attestor.md) for what the attestor does not do compared with SPIRE's.
+The control plane runs without `--require-auth` to keep the demo short. With it, the agent presents its own SVID and the server needs an `--agent-scope` that covers the template's IDs ([ADR 0032](../../docs/adr/0032-agent-scoped-workload-issuance.md), [`examples/agent-scope`](../agent-scope/)). This is the self-issued development and evaluation path; see [ADR 0020](../../docs/adr/0020-agent-side-kubernetes-workload-attestor.md) for what the attestor does not do compared with SPIRE's.
 
 ## Run
 

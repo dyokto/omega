@@ -1,5 +1,9 @@
 {{- if .Values.agent.enabled }}
 {{- include "omega.validateTLS" . }}
+{{- $agentTLS := .Values.agent.tlsSecret }}
+{{- if and .Values.agent.localPDP.enabled (not $agentTLS) }}
+{{- $agentTLS = required "agent.localPDP.tlsSecret (or agent.tlsSecret) is required when agent.localPDP.enabled" .Values.agent.localPDP.tlsSecret }}
+{{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -83,11 +87,13 @@ spec:
             - {{ printf "--k8s-workload-svid-template=%s" (.svidTemplate | default (printf "spiffe://%s/k8s/{namespace}/{serviceaccount}" $.Values.server.trustDomain)) | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.agent.localPDP.enabled }}
-            - --local-pdp-addr={{ .Values.agent.localPDP.addr }}
+            {{- if $agentTLS }}
             - --server-ca=/etc/omega/agent-tls/ca.crt
             - --client-cert=/etc/omega/agent-tls/tls.crt
             - --client-key=/etc/omega/agent-tls/tls.key
+            {{- end }}
+            {{- if .Values.agent.localPDP.enabled }}
+            - --local-pdp-addr={{ .Values.agent.localPDP.addr }}
             {{- if and .Values.server.policyBundleSigningKeySecret (not .Values.agent.localPDP.verifyBundle) }}
             {{- fail "server.policyBundleSigningKeySecret is set but agent.localPDP.verifyBundle is false: the agents would ignore the signatures" }}
             {{- end }}
@@ -124,10 +130,12 @@ spec:
           volumeMounts:
             - name: agent-sock
               mountPath: {{ dir .Values.agent.socketPath }}
-            {{- if .Values.agent.localPDP.enabled }}
+            {{- if $agentTLS }}
             - name: agent-tls
               mountPath: /etc/omega/agent-tls
               readOnly: true
+            {{- end }}
+            {{- if .Values.agent.localPDP.enabled }}
             {{- if .Values.agent.localPDP.spool }}
             - name: decision-spool
               mountPath: /var/lib/omega-agent
@@ -138,10 +146,12 @@ spec:
           hostPath:
             path: {{ .Values.agent.hostSocketPath }}
             type: DirectoryOrCreate
-        {{- if .Values.agent.localPDP.enabled }}
+        {{- if $agentTLS }}
         - name: agent-tls
           secret:
-            secretName: {{ required "agent.localPDP.tlsSecret is required when agent.localPDP.enabled" .Values.agent.localPDP.tlsSecret }}
+            secretName: {{ $agentTLS }}
+        {{- end }}
+        {{- if .Values.agent.localPDP.enabled }}
         {{- if .Values.agent.localPDP.spool }}
         - name: decision-spool
           emptyDir: {}

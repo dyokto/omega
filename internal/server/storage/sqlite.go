@@ -229,6 +229,7 @@ func (s *Store) schemaDDL() []string {
 			   principal  TEXT NOT NULL,
 			   PRIMARY KEY (domain, principal)
 			 )`,
+			`CREATE INDEX IF NOT EXISTS idx_domain_admins_principal ON domain_admins(principal)`,
 			`CREATE TABLE IF NOT EXISTS audit_log (
 			   seq        BIGSERIAL PRIMARY KEY,
 			   ts         BIGINT  NOT NULL,
@@ -346,6 +347,7 @@ func (s *Store) schemaDDL() []string {
 		   principal  TEXT NOT NULL,
 		   PRIMARY KEY (domain, principal)
 		 )`,
+		`CREATE INDEX IF NOT EXISTS idx_domain_admins_principal ON domain_admins(principal)`,
 		`CREATE TABLE IF NOT EXISTS audit_log (
 		   seq        INTEGER PRIMARY KEY AUTOINCREMENT,
 		   ts         INTEGER NOT NULL,

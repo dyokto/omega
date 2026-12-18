@@ -25,6 +25,8 @@ See [`values.yaml`](values.yaml) for the full schema. Notable knobs:
 | `server.policyDir`                        | `""`                    | Mount Cedar policies into this path                                                                                   |
 | `server.domainRootAdmins`                 | `[]`                    | `--domain-root-admin` SPIFFE IDs                                                                                      |
 | `server.decisionRecorders`                | `[]`                    | Node agents that may read the policy bundle and record local decisions                                                |
+| `agent.tlsSecret` | `""` | Secret (`ca.crt`, `tls.crt`, `tls.key`) with the agent's own SVID, presented to a `--require-auth` server; empty uses `agent.localPDP.tlsSecret` when the local PDP is on |
+| `server.agentScopes` | `[]` | `--agent-scope` entries (`agent`, `ids`): node agents that may obtain SVIDs for the identities in `ids` under `--require-auth` ([ADR 0032](../../docs/adr/0032-agent-scoped-workload-issuance.md)) |
 | `server.scimProviders`                    | `[]`                    | SCIM providers: `name`, `domain`, `tokenSecret` (Secret with a `token` key), optional `template`                      |
 | `server.uiProxy.proxies` | `[]` | `--ui-proxy` SPIFFE IDs of a web UI that acts for the person signed in to it ([ADR 0023](../../docs/adr/0023-ui-proxy-acts-for-signed-in-people.md)); also needs `--require-auth` and `--oidc-idp` in `server.extraArgs` |
 | `server.uiProxy.audience` / `.maxTokenTTL` | `""` | `--ui-proxy-audience` and `--ui-proxy-max-token-ttl`; unset keeps `omega-ui` and `1h` |
@@ -129,12 +131,12 @@ With `server.tls.certManager.enabled` and an `issuerRef` instead of `secretName`
 
 The probes call `/healthz` over HTTPS. When `server.tls.clientCA` is set without `server.clientCertOptional`, every handshake needs a client certificate, which a kubelet probe cannot present, so the probes check the TCP port instead.
 
-The chart refuses combinations that cannot start or cannot work: TLS without exactly one certificate source, a client CA without TLS, `requireAuth` without a client CA, `clientCertOptional` without `requireAuth`, the agent with an `http://` `agent.serverURL` or without `agent.localPDP` (the only way the chart gives the agent the server's CA), and `agent.k8sWorkloadAttestor` with `requireAuth`. With a client CA set, the agent's certificate in `agent.localPDP.tlsSecret` must chain to that CA, or the server refuses its handshake. [`examples/kind-mtls`](../../examples/kind-mtls/) runs all three setups in kind.
+The chart refuses combinations that cannot start or cannot work: TLS without exactly one certificate source, a client CA without TLS, `requireAuth` without a client CA, `clientCertOptional` without `requireAuth`, the agent with an `http://` `agent.serverURL` or without `agent.tlsSecret` or `agent.localPDP` (the ways the chart gives the agent the server's CA), `server.agentScopes` without `requireAuth`, and `agent.k8sWorkloadAttestor` with `requireAuth` but no `server.agentScopes`. With a client CA set, the agent's certificate (`agent.tlsSecret`, or `agent.localPDP.tlsSecret`) must chain to that CA, or the server refuses its handshake. [`examples/kind-mtls`](../../examples/kind-mtls/) runs all three setups in kind.
 
 ## Known limitations
 
 - Single-replica server out of the box (SQLite). Postgres-backed HA is available behind `--db postgres://...` plus the leader-election flags; the chart ships the SQLite default.
-- Agent uses UID-based attestation by default. `agent.k8sWorkloadAttestor.enabled` identifies pod workloads by their pod instead, for development and evaluation; it needs a server without `--require-auth` and is not a production substitute for SPIRE ([ADR 0020](../../docs/adr/0020-agent-side-kubernetes-workload-attestor.md)).
+- Agent uses UID-based attestation by default. `agent.k8sWorkloadAttestor.enabled` identifies pod workloads by their pod instead, for development and evaluation; under `--require-auth` the agent needs its own SVID and a `server.agentScopes` entry ([ADR 0032](../../docs/adr/0032-agent-scoped-workload-issuance.md)). It is not a production substitute for SPIRE ([ADR 0020](../../docs/adr/0020-agent-side-kubernetes-workload-attestor.md)).
 - No CRDs / Operator wiring in this chart.
 
 ## SPIFFE CSI driver

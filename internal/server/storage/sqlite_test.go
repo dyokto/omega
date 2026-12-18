@@ -289,3 +289,23 @@ func TestGroupMemberCompareAndUndo(t *testing.T) {
 		t.Errorf("restored members: %+v", got.Members)
 	}
 }
+
+func TestIsDomainAdmin(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.CreateDomain(ctx, storage.Domain{Name: "media", Admins: []string{"spiffe://td/a"}}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for id, want := range map[string]bool{"spiffe://td/a": true, "spiffe://td/b": false, "spiffe://td/": false} {
+		got, err := s.IsDomainAdmin(ctx, id)
+		if err != nil || got != want {
+			t.Errorf("IsDomainAdmin(%q) = %v, %v; want %v", id, got, err, want)
+		}
+	}
+	if err := s.RemoveDomainAdmin(ctx, "media", "spiffe://td/a"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if got, err := s.IsDomainAdmin(ctx, "spiffe://td/a"); err != nil || got {
+		t.Errorf("after removal: %v, %v", got, err)
+	}
+}

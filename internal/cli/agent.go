@@ -180,6 +180,23 @@ evaluation, not as a production workload attestor.`,
 				}()
 			}
 
+			// The agent never hands its own identity to a workload: under
+			// --require-auth the server lets any caller renew itself, so
+			// the agent's key would otherwise reach a mapped process.
+			ownID := ""
+			if clientCert != "" {
+				id, err := spiffeIDOfCert(clientCert)
+				if err != nil {
+					return err
+				}
+				ownID = id.String()
+				for uid, mapped := range mapping {
+					if mapped == ownID {
+						return fmt.Errorf("--map uid=%d names the agent's own identity %s (--client-cert); a workload must not hold the agent's SVID", uid, ownID)
+					}
+				}
+			}
+
 			if len(mapping) == 0 && wa == nil {
 				// The local PDP is all this agent does, so a listener that
 				// cannot serve ends the process and the orchestrator sees it.
@@ -193,12 +210,12 @@ evaluation, not as a production workload attestor.`,
 				}
 			}
 			if pdpFailed == nil {
-				return runAgent(ctx, socket, serverURL, mapping, wa, transport)
+				return runAgent(ctx, socket, serverURL, ownID, mapping, wa, transport)
 			}
 			// Workload API and local PDP together: either failing ends the
 			// process, so a PDP that cannot listen is not silently absent.
 			apiDone := make(chan error, 1)
-			go func() { apiDone <- runAgent(ctx, socket, serverURL, mapping, wa, transport) }()
+			go func() { apiDone <- runAgent(ctx, socket, serverURL, ownID, mapping, wa, transport) }()
 			select {
 			case err := <-apiDone:
 				return err
@@ -303,14 +320,14 @@ func newK8sWorkloadAttestor(kubeconfig, node, template string) (*k8sattestor.Att
 	return k8sattestor.New(k8sattestor.Config{Client: client, NodeName: node, Template: template})
 }
 
-func runAgent(ctx context.Context, socketPath, serverURL string, mapping workloadapi.Mapping, wa *k8sattestor.Attestor, transport http.RoundTripper) error {
+func runAgent(ctx context.Context, socketPath, serverURL, ownID string, mapping workloadapi.Mapping, wa *k8sattestor.Attestor, transport http.RoundTripper) error {
 	lis, err := attestor.Listen(socketPath)
 	if err != nil {
 		return err
 	}
 	defer lis.Close()
 
-	api := workloadapi.NewServer(serverURL, mapping).WithTransport(transport)
+	api := workloadapi.NewServer(serverURL, mapping).WithTransport(transport).WithOwnID(ownID)
 	if wa != nil {
 		api = api.WithWorkloadAttestor(wa, k8sattestor.ErrNotAttested)
 	}
@@ -336,25 +353,35 @@ func runAgent(ctx context.Context, socketPath, serverURL string, mapping workloa
 // first certificate of a PEM file: the agent's own SVID, whose trust
 // domain is the only one its local PDP may load a bundle for.
 func trustDomainOfCert(path string) (string, error) {
+	id, err := spiffeIDOfCert(path)
+	if err != nil {
+		return "", err
+	}
+	return id.TrustDomain().Name(), nil
+}
+
+// spiffeIDOfCert returns the SPIFFE ID in the first certificate of a
+// PEM file, the agent's own SVID.
+func spiffeIDOfCert(path string) (spiffeid.ID, error) {
 	// #nosec G304 -- operator-supplied --client-cert path.
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read --client-cert: %w", err)
+		return spiffeid.ID{}, fmt.Errorf("read --client-cert: %w", err)
 	}
 	block, _ := pem.Decode(raw)
 	if block == nil {
-		return "", errors.New("--client-cert holds no PEM certificate")
+		return spiffeid.ID{}, errors.New("--client-cert holds no PEM certificate")
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "", fmt.Errorf("parse --client-cert: %w", err)
+		return spiffeid.ID{}, fmt.Errorf("parse --client-cert: %w", err)
 	}
 	if len(cert.URIs) != 1 {
-		return "", errors.New("--client-cert must be an X.509-SVID with exactly one URI SAN")
+		return spiffeid.ID{}, errors.New("--client-cert must be an X.509-SVID with exactly one URI SAN")
 	}
 	id, err := spiffeid.FromURI(cert.URIs[0])
 	if err != nil {
-		return "", fmt.Errorf("--client-cert: %w", err)
+		return spiffeid.ID{}, fmt.Errorf("--client-cert: %w", err)
 	}
-	return id.TrustDomain().Name(), nil
+	return id, nil
 }

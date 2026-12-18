@@ -79,7 +79,13 @@ spec:
             - --domain-root-admin={{ . }}
             {{- end }}
             {{- range .Values.server.decisionRecorders }}
-            - --decision-recorder={{ . }}
+            - {{ printf "--decision-recorder=%s" . | quote }}
+            {{- end }}
+            {{- range .Values.server.agentScopes }}
+            {{- if not (and .agent .ids) }}
+            {{- fail "each server.agentScopes entry needs agent and ids" }}
+            {{- end }}
+            - {{ printf "--agent-scope=agent=%s,ids=%s" .agent .ids | quote }}
             {{- end }}
             {{- if .Values.server.policyBundleSigningKeySecret }}
             - --policy-bundle-signing-key=/etc/omega/bundle-signing/bundle.key

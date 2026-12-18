@@ -77,7 +77,7 @@ index to avoid collisions.
 | [0017](0017-scim-provisioning.md) | Provisioning users and groups over SCIM 2.0 | Accepted |
 | [0018](0018-signed-bundles-and-decision-spool.md) | Signed policy bundles and a decision spool | Accepted |
 | [0019](0019-runtime-ca-rotation.md) | Rotating the built-in CA at runtime | Accepted |
-| [0020](0020-agent-side-kubernetes-workload-attestor.md) | An agent-side Kubernetes workload attestor for the self-issued path | Accepted |
+| [0020](0020-agent-side-kubernetes-workload-attestor.md) | An agent-side Kubernetes workload attestor for the self-issued path | Accepted (issuance under `--require-auth` added by 0032) |
 | [0021](0021-azure-key-vault-remote-signer.md) | Azure Key Vault as a remote signer, not a hosted CA | Accepted |
 | [0022](0022-stored-policies.md) | Cedar policies stored in the control plane | Accepted |
 | [0023](0023-ui-proxy-acts-for-signed-in-people.md) | A web UI acts for signed-in people through their JWT-SVIDs | Accepted |
@@ -86,4 +86,5 @@ index to avoid collisions.
 | [0026](0026-id-jag-default-resources.md) | ID-JAGs without a `resource` claim use the IdP's configured resources | Accepted |
 | [0028](0028-identity-and-policy-server-roles.md) | Identity and policy server roles that run apart | Accepted |
 | [0031](0031-registered-id-jag-clients.md) | Registered standard client_ids for the ID-JAG grant | Accepted |
+| [0032](0032-agent-scoped-workload-issuance.md) | Node agents obtain workload SVIDs within a configured scope | Accepted |
 | [0033](0033-audit-replay.md) | Replaying state from the audit chain, read-only | Accepted |

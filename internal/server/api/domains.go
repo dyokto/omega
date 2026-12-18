@@ -242,6 +242,9 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request) {
 	if len(d.Admins) == 0 && caller != "" {
 		d.Admins = []string{caller}
 	}
+	if !s.authorizeAdminGrant(w, r, "domain.create", d.Name, d.Admins) {
+		return
+	}
 	created, err := s.store.CreateDomain(r.Context(), d)
 	switch {
 	case errors.Is(err, storage.ErrAlreadyExists):
@@ -327,6 +330,9 @@ func (s *Server) addDomainAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.authorizeDomainWrite(w, r, "domain.admin.add", name, name) {
+		return
+	}
+	if !s.authorizeAdminGrant(w, r, "domain.admin.add", name, []string{req.Principal}) {
 		return
 	}
 	inserted, err := s.store.AddDomainAdmin(r.Context(), name, req.Principal)

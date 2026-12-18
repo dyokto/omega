@@ -12,7 +12,8 @@ export default function Overview() {
   const audit = useQuery({ queryKey: ["audit", 200], queryFn: () => omega.listAudit(200) });
   const verify = useQuery({ queryKey: ["audit-verify"], queryFn: omega.verifyAudit });
 
-  const issued = audit.data?.filter((e) => e.kind.startsWith("svid.issue")).length ?? 0;
+  const issued =
+    audit.data?.filter((e) => e.kind.startsWith("svid.issue") && e.decision === "ok").length ?? 0;
   const decisions = audit.data?.filter((e) => e.kind === "access.evaluate").length ?? 0;
   const denies =
     audit.data?.filter((e) => e.kind === "access.evaluate" && e.decision === "deny").length ?? 0;

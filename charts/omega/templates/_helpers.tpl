@@ -88,8 +88,8 @@ would reject at startup, or that cannot work together.
 {{- if and .Values.agent.enabled (not (hasPrefix "https://" .Values.agent.serverURL)) -}}
 {{- fail "server.tls.enabled serves HTTPS only: set agent.serverURL to an https:// URL, or agent.enabled=false" -}}
 {{- end -}}
-{{- if and .Values.agent.enabled (not .Values.agent.localPDP.enabled) -}}
-{{- fail "with server.tls.enabled the agent needs the CA of the server's certificate, which the chart mounts only through agent.localPDP.tlsSecret: enable agent.localPDP, or set agent.enabled=false" -}}
+{{- if and .Values.agent.enabled (not (or .Values.agent.tlsSecret .Values.agent.localPDP.enabled)) -}}
+{{- fail "with server.tls.enabled the agent needs the CA of the server's certificate, which the chart mounts through agent.tlsSecret or agent.localPDP.tlsSecret: set one, or agent.enabled=false" -}}
 {{- end -}}
 {{- else if $s.tls.certManager.enabled -}}
 {{- fail "server.tls.certManager.enabled needs server.tls.enabled" -}}
@@ -103,8 +103,11 @@ would reject at startup, or that cannot work together.
 {{- if and $s.clientCertOptional (not $s.requireAuth) -}}
 {{- fail "server.clientCertOptional needs server.requireAuth: without it the handshake is the only gate on write, issuance and PDP routes" -}}
 {{- end -}}
-{{- if and $s.requireAuth .Values.agent.enabled .Values.agent.k8sWorkloadAttestor.enabled -}}
-{{- fail "agent.k8sWorkloadAttestor needs a server without --require-auth: under it, POST /v1/svid issues only the caller's own identity (ADR 0020)" -}}
+{{- if and $s.agentScopes (not $s.requireAuth) -}}
+{{- fail "server.agentScopes needs server.requireAuth: an agent is recognised by its client certificate" -}}
+{{- end -}}
+{{- if and $s.requireAuth .Values.agent.enabled .Values.agent.k8sWorkloadAttestor.enabled (not $s.agentScopes) -}}
+{{- fail "agent.k8sWorkloadAttestor with server.requireAuth needs server.agentScopes: without one, POST /v1/svid issues the agent only its own identity (ADR 0032)" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

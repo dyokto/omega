@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
+
+	"github.com/dyokto/omega/internal/server/api"
 	"github.com/dyokto/omega/internal/server/federation"
 	"github.com/dyokto/omega/internal/server/identity"
 )
@@ -474,6 +477,41 @@ func TestParseUIProxies(t *testing.T) {
 	} {
 		if err == nil {
 			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestParseAgentScopes(t *testing.T) {
+	lim := api.AgentScopeLimits{TrustDomain: spiffeid.RequireTrustDomainFromString("omega.local")}
+	const spec = "agent=spiffe://omega.local/nodes/, ids=spiffe://omega.local/k8s/"
+	got, err := parseAgentScopes([]string{spec}, true, identity.SourceBuiltIn, lim)
+	if err != nil || len(got) != 1 || got[0].Agent != "spiffe://omega.local/nodes/" || got[0].IDs != "spiffe://omega.local/k8s/" {
+		t.Fatalf("parse: %+v %v", got, err)
+	}
+	for name, err := range map[string]error{
+		"no require-auth": func() error {
+			_, err := parseAgentScopes([]string{spec}, false, identity.SourceBuiltIn, lim)
+			return err
+		}(),
+		"spire-upstream": func() error {
+			_, err := parseAgentScopes([]string{spec}, true, identity.SourceSPIREUpstream, lim)
+			return err
+		}(),
+	} {
+		if err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	for _, bad := range []string{
+		"agent=spiffe://omega.local/nodes/",
+		"ids=spiffe://omega.local/k8s/",
+		"agent=spiffe://omega.local/nodes/,ids=spiffe://omega.local/k8s/,ids=spiffe://omega.local/vm/",
+		"agent=spiffe://omega.local/nodes/,id=spiffe://omega.local/k8s/",
+		"spiffe://omega.local/nodes/=spiffe://omega.local/k8s/",
+		"agent=spiffe://omega.local/nodes/,ids=spiffe://omega.local/nodes/n1",
+	} {
+		if _, err := parseAgentScopes([]string{bad}, true, identity.SourceBuiltIn, lim); err == nil {
+			t.Errorf("%q: want an error", bad)
 		}
 	}
 }

@@ -86,3 +86,21 @@ func TestFetchJWTSVIDRefusesAnotherWorkloadsID(t *testing.T) {
 		t.Fatalf("got %v, want PermissionDenied", err)
 	}
 }
+
+// The agent's own identity never reaches a workload, whether the UID
+// map or the attestor names it.
+func TestResolveRefusesTheAgentsOwnID(t *testing.T) {
+	const own = "spiffe://omega.local/nodes/n1"
+	s := NewServer("http://127.0.0.1:1", Mapping{7: own, 8: "spiffe://omega.local/x"}).WithOwnID(own)
+	if _, _, err := s.resolve(context.Background(), attestor.Creds{UID: 7}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("mapped to the agent's ID: %v", err)
+	}
+	if _, id, err := s.resolve(context.Background(), attestor.Creds{UID: 8}); err != nil || id != "spiffe://omega.local/x" {
+		t.Fatalf("other mapping: %q %v", id, err)
+	}
+	att := &fakeAttestor{id: own, ok: true}
+	s = NewServer("http://127.0.0.1:1", nil).WithWorkloadAttestor(att, errDenied).WithOwnID(own)
+	if _, _, err := s.resolve(context.Background(), attestor.Creds{PID: 99}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("attested to the agent's ID: %v", err)
+	}
+}

@@ -10,8 +10,12 @@ import { omega } from "@/lib/omega";
 export default function SvidPage() {
   const events = useQuery({ queryKey: ["audit", 200], queryFn: () => omega.listAudit(200) });
 
+  // Refused requests are recorded under the same kinds with decision
+  // "deny"; only "ok" rows are SVIDs that were issued.
   const issued =
-    events.data?.filter((e) => e.kind === "svid.issue.x509" || e.kind === "svid.issue.jwt") ?? [];
+    events.data?.filter(
+      (e) => (e.kind === "svid.issue.x509" || e.kind === "svid.issue.jwt") && e.decision === "ok",
+    ) ?? [];
 
   return (
     <>
