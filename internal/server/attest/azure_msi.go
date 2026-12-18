@@ -305,8 +305,10 @@ type azureResourceID struct {
 
 // parseAzureResourceID splits a top-level Azure resource ID,
 // /subscriptions/{sub}/resourceGroups/{rg}/providers/{ns}/{type}/{name}.
-// The fixed segment names are matched case-insensitively, as Azure
-// treats them. Child resources (more segments) and anything else are
+// Azure treats every part case-insensitively and does not keep one
+// case for them (ARM may report a resource group in another case than
+// it was created with), so the parts are lowercased: one identity
+// always renders the same SPIFFE ID. Child resources (more segments) and anything else are
 // refused: their last segment alone does not name a resource.
 func parseAzureResourceID(id string) (azureResourceID, bool) {
 	parts := strings.Split(strings.TrimPrefix(id, "/"), "/")
@@ -320,6 +322,9 @@ func parseAzureResourceID(id string) (azureResourceID, bool) {
 		if p == "" {
 			return azureResourceID{}, false
 		}
+	}
+	for i := range parts {
+		parts[i] = strings.ToLower(parts[i])
 	}
 	return azureResourceID{subscription: parts[1], group: parts[3], provider: parts[5], typ: parts[6], name: parts[7]}, true
 }
@@ -358,6 +363,18 @@ func (t *azureTenant) discover(ctx context.Context, hc *http.Client) ([]*azureIs
 	return v.([]*azureIssuer), nil
 }
 
+// issuerOfTenant reports whether issuer is an absolute URL whose first
+// path segment is the tenant ID, as both of Entra's issuers are:
+// https://sts.windows.net/{tid}/ and {authority}/{tid}/v2.0.
+func issuerOfTenant(issuer, tenant string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	first, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	return strings.EqualFold(first, tenant)
+}
+
 func (t *azureTenant) fetch(ctx context.Context, hc *http.Client) ([]*azureIssuer, error) {
 	var out []*azureIssuer
 	for _, u := range t.metadataURLs {
@@ -368,7 +385,7 @@ func (t *azureTenant) fetch(ctx context.Context, hc *http.Client) ([]*azureIssue
 		if err := getJSON(ctx, hc, u, &doc); err != nil {
 			return nil, fmt.Errorf("azure msi attest: tenant %s: discovery: %w", t.id, err)
 		}
-		if doc.Issuer == "" || !strings.Contains(strings.ToLower(doc.Issuer), t.id) {
+		if !issuerOfTenant(doc.Issuer, t.id) {
 			return nil, fmt.Errorf("azure msi attest: tenant %s: discovery at %s names issuer %q", t.id, u, clip(doc.Issuer))
 		}
 		ju, err := url.Parse(doc.JWKSURI)

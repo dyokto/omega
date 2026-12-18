@@ -6,7 +6,7 @@ End-to-end demo of `omega server --azure-msi-attest`: an Azure workload enrolls 
 
 | Check | Proves |
 | --- | --- |
-| `POST /v1/attest/azure-msi` returns `spiffe://omega.demo/azure/00000000-0000-4000-8000-0000000000cc/rg-demo/Microsoft.ManagedIdentity/userAssignedIdentities/web-id` | the token was validated against the tenant's keys and the ID rendered from its `xms_mirid` |
+| `POST /v1/attest/azure-msi` returns `spiffe://omega.demo/azure/00000000-0000-4000-8000-0000000000cc/rg-demo/microsoft.managedidentity/userassignedidentities/web-id` | the token was validated against the tenant's keys and the ID rendered from its `xms_mirid` |
 | the leaf verifies against `/v1/bundle` and carries that ID as its URI SAN | omega issued it, with the ID from the token rather than the CSR |
 | a token the same identity got for `https://management.azure.com/` returns `401` | the audience check stops a token meant for another service |
 

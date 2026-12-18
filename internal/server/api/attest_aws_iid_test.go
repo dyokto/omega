@@ -393,3 +393,55 @@ func TestAttestAWSIIDReturns404WhenNotConfigured(t *testing.T) {
 		t.Fatalf("status = %d, want 404", status)
 	}
 }
+
+// A deny row that cannot be written is not lost: the next refusal is
+// audited at once and counts it.
+func TestAttestAWSIIDKeepsAnUnwrittenDenyRowForTheNext(t *testing.T) {
+	region := newAWSRegionKey(t)
+	dir := t.TempDir()
+	store, err := storage.Open(filepath.Join(dir, "omega.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ca, err := identity.LoadOrCreate(filepath.Join(dir, "ca"), "omega.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := attest.NewAWSIIDAttestor(attest.AWSIIDConfig{
+		Certificates: map[string]*x509.Certificate{"us-east-1": region.cert},
+		Accounts:     []string{"111122223333"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.NewServer(store, ca, policy.New()).WithAWSIIDAttestor(a, "spiffe://omega.local/aws/{instance_id}")
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	doc := region.signIID(t, "i-1", time.Now().Add(-time.Minute))
+	s.FailAuditForTest("attest.aws_iid")
+	if status, _ := postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: doc, CSR: "nope"}); status != http.StatusBadRequest {
+		t.Fatalf("bad csr, audit down: %d", status)
+	}
+	s.FailAuditForTest("none")
+	if status, _ := postAWSIID(t, srv.URL, api.AWSIIDAttestRequest{RSA2048: doc, CSR: "nope"}); status != http.StatusBadRequest {
+		t.Fatalf("bad csr, audit back: %d", status)
+	}
+	events, err := store.ListAudit(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, ev := range events {
+		if ev.Kind == "attest.aws_iid" {
+			var p map[string]any
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, p)
+		}
+	}
+	if len(rows) != 1 || rows[0]["suppressed"] != float64(1) {
+		t.Fatalf("deny rows = %v, want one with suppressed=1", rows)
+	}
+}

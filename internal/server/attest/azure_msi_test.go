@@ -529,8 +529,9 @@ func TestParseAzureResourceID(t *testing.T) {
 		want azureResourceID
 		ok   bool
 	}{
-		{testMIResouceID, azureResourceID{"00000000-0000-0000-0000-000000000001", "rg-web", "Microsoft.ManagedIdentity", "userAssignedIdentities", "web-id"}, true},
-		{"/subscriptions/s/resourceGroups/RG/providers/Microsoft.Compute/virtualMachines/vm-1", azureResourceID{"s", "RG", "Microsoft.Compute", "virtualMachines", "vm-1"}, true},
+		{testMIResouceID, azureResourceID{"00000000-0000-0000-0000-000000000001", "rg-web", "microsoft.managedidentity", "userassignedidentities", "web-id"}, true},
+		// Lowercased, since Azure does not keep one case for these.
+		{"/subscriptions/S/resourceGroups/RG/providers/Microsoft.Compute/virtualMachines/VM-1", azureResourceID{"s", "rg", "microsoft.compute", "virtualmachines", "vm-1"}, true},
 		// A child resource's last segment does not name it on its own.
 		{"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/app/slots/web-id", azureResourceID{}, false},
 		{"/subscriptions/s/resourceGroups/rg", azureResourceID{}, false},
@@ -585,6 +586,9 @@ func TestAzureMSIBadMetadata(t *testing.T) {
 		name, body, wantErr string
 	}{
 		{"issuer of another tenant", `{"issuer":"https://sts.windows.net/` + otherTenant + `/","jwks_uri":"https://keys.example/k"}`, "names issuer"},
+		{"tenant elsewhere in the issuer", `{"issuer":"https://evil.example/x/` + testTenant + `/","jwks_uri":"https://keys.example/k"}`, "names issuer"},
+		{"tenant in the issuer host", `{"issuer":"https://` + testTenant + `.example/","jwks_uri":"https://keys.example/k"}`, "names issuer"},
+		{"relative issuer", `{"issuer":"/` + testTenant + `/","jwks_uri":"https://keys.example/k"}`, "names issuer"},
 		{"no jwks_uri", `{"issuer":"https://sts.windows.net/` + testTenant + `/"}`, "no usable jwks_uri"},
 		{"http jwks_uri", `{"issuer":"https://sts.windows.net/` + testTenant + `/","jwks_uri":"http://keys.example/k"}`, "must use https"},
 		{"ftp jwks_uri", `{"issuer":"https://sts.windows.net/` + testTenant + `/","jwks_uri":"ftp://keys.example/k"}`, "must use https"},

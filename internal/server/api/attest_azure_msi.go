@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -67,7 +68,13 @@ func (s *Server) attestAzureMSI(w http.ResponseWriter, r *http.Request) {
 			// ok row.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 			defer cancel()
-			s.audit(ctx, storage.AuditEvent{Kind: "attest.azure_msi", Decision: "deny", Payload: mustJSON(payload)})
+			if aerr := s.appendAudit(ctx, storage.AuditEvent{Kind: "attest.azure_msi", Decision: "deny", Payload: mustJSON(payload)}); aerr != nil {
+				// Kept for the next row, which is tried on the next
+				// refusal (once a window on a follower).
+				slog.Warn("azure msi refusal not audited; retrying on the next one", "object_id", claims.ObjectID, "err", aerr)
+				metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi").Inc()
+				s.refusals.unrecorded(key, suppressed+1, !errors.Is(aerr, storage.ErrNotLeader))
+			}
 		} else {
 			metrics.AttestRefusalsUnaudited.WithLabelValues("azure_msi").Inc()
 		}

@@ -95,7 +95,7 @@ echo "[demo] enrolling with a managed-identity token for $AUDIENCE"
 STATUS=$(attest "$AUDIENCE")
 [[ "$STATUS" == "200" ]] || fail "attestation returned HTTP $STATUS"
 
-WANT_ID="spiffe://$TRUST_DOMAIN/azure/00000000-0000-4000-8000-0000000000cc/rg-demo/Microsoft.ManagedIdentity/userAssignedIdentities/web-id"
+WANT_ID="spiffe://$TRUST_DOMAIN/azure/00000000-0000-4000-8000-0000000000cc/rg-demo/microsoft.managedidentity/userassignedidentities/web-id"
 GOT_ID=$(python3 -c 'import sys, json; print(json.load(open(sys.argv[1]))["spiffe_id"])' "$DEMO_DIR/attest.json")
 [[ "$GOT_ID" == "$WANT_ID" ]] || fail "spiffe_id $GOT_ID, want $WANT_ID"
 

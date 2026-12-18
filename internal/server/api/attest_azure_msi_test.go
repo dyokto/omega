@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -154,7 +155,7 @@ func TestAttestAzureMSI(t *testing.T) {
 		{name: "object id", template: "spiffe://omega.local/azure/{tenant_id}/{object_id}", wantStatus: http.StatusOK,
 			wantID: "spiffe://omega.local/azure/" + msiTenant + "/" + msiObjectID, wantAudit: "ok"},
 		{name: "resource", template: "spiffe://omega.local/azure/{subscription_id}/{resource_group}/{resource_provider}/{resource_type}/{resource_name}", wantStatus: http.StatusOK,
-			wantID: "spiffe://omega.local/azure/sub-1/rg-web/Microsoft.ManagedIdentity/userAssignedIdentities/web-id", wantAudit: "ok"},
+			wantID: "spiffe://omega.local/azure/sub-1/rg-web/microsoft.managedidentity/userassignedidentities/web-id", wantAudit: "ok"},
 		{name: "wrong audience", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { c["aud"] = "https://management.azure.com/" },
 			wantStatus: http.StatusUnauthorized, wantAudit: "deny"},
 		{name: "tenant not allowed", template: "spiffe://omega.local/azure/{object_id}", edit: func(c map[string]any) { c["tid"] = "00000000-0000-4000-8000-0000000000ff" },
@@ -237,5 +238,37 @@ func TestAttestAzureMSIReturns404WhenNotConfigured(t *testing.T) {
 	srv := newTestServer(t)
 	if status, _ := postAzureMSI(t, srv.URL, api.AzureMSIAttestRequest{Token: "x"}); status != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", status)
+	}
+}
+
+// A deny row that cannot be written is not lost: the next refusal is
+// audited at once and counts it.
+func TestAttestAzureMSIKeepsAnUnwrittenDenyRowForTheNext(t *testing.T) {
+	env := newMSIEnv(t, "spiffe://omega.local/azure/{object_id}")
+	tok := env.token(t, func(c map[string]any) { c["aud"] = "https://management.azure.com/" })
+	env.api.FailAuditForTest("attest.azure_msi")
+	if status, _ := postAzureMSI(t, env.srv.URL, api.AzureMSIAttestRequest{Token: tok, CSR: attestCSR(t)}); status != http.StatusUnauthorized {
+		t.Fatalf("audit down: %d", status)
+	}
+	env.api.FailAuditForTest("none")
+	if status, _ := postAzureMSI(t, env.srv.URL, api.AzureMSIAttestRequest{Token: tok, CSR: attestCSR(t)}); status != http.StatusUnauthorized {
+		t.Fatalf("audit back: %d", status)
+	}
+	events, err := env.store.ListAudit(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, ev := range events {
+		if ev.Kind == "attest.azure_msi" {
+			var p map[string]any
+			if err := json.Unmarshal(ev.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, p)
+		}
+	}
+	if len(rows) != 1 || rows[0]["suppressed"] != float64(1) {
+		t.Fatalf("deny rows = %v, want one with suppressed=1", rows)
 	}
 }
