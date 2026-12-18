@@ -73,6 +73,14 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 	}
 	claims, err := s.awsIIDAttestor.Attest(req.RSA2048)
 	if err != nil {
+		// A document whose signature never verified is counted, not
+		// audited: the endpoint takes no credential, so anyone could
+		// otherwise grow the audit chain without bound.
+		if errors.Is(err, attest.ErrDocumentUnverified) {
+			metrics.AttestUnverified.WithLabelValues("aws_iid").Inc()
+			writeErr(w, http.StatusUnauthorized, err)
+			return
+		}
 		refuse(r.Context(), http.StatusUnauthorized, err, nil)
 		return
 	}

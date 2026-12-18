@@ -139,7 +139,15 @@ func TestAWSIIDAcceptsOpenSSLSignedFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := newTestIIDAttestor(t, map[string]*x509.Certificate{"us-east-1": cert}, 0)
+	// The fixture certificate is newer than iidNow.
+	a, err := NewAWSIIDAttestor(AWSIIDConfig{
+		Certificates: map[string]*x509.Certificate{"us-east-1": cert},
+		Accounts:     []string{"111122223333"},
+		Now:          func() time.Time { return cert.NotBefore.Add(time.Hour) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, in := range map[string]string{
 		"imds body":  string(sig),
 		"pem armour": "-----BEGIN PKCS7-----\n" + string(sig) + "-----END PKCS7-----\n",
@@ -187,6 +195,9 @@ func TestAWSIIDAttest(t *testing.T) {
 		sig     string
 		maxAge  time.Duration
 		wantErr string
+		// signed: the error comes after the signature verified, so it
+		// is not ErrDocumentUnverified.
+		signed bool
 	}{
 		{name: "valid", sig: east.sign(t, validIIDDoc(), signOpts{})},
 		{name: "valid, other region", sig: west.sign(t, with(func(d *iidDoc) { d.Region = "us-west-2" }), signOpts{})},
@@ -195,14 +206,14 @@ func TestAWSIIDAttest(t *testing.T) {
 		{name: "signed by another key", sig: attacker.sign(t, validIIDDoc(), signOpts{}), wantErr: "signature"},
 		{name: "signed with the other region's key", sig: west.sign(t, validIIDDoc(), signOpts{}), wantErr: "signature"},
 		{name: "unconfigured region", sig: east.sign(t, with(func(d *iidDoc) { d.Region = "eu-west-1" }), signOpts{}), wantErr: "not configured"},
-		{name: "account not allowed", sig: east.sign(t, with(func(d *iidDoc) { d.AccountID = "999999999999" }), signOpts{}), wantErr: "not allowed"},
+		{name: "account not allowed", sig: east.sign(t, with(func(d *iidDoc) { d.AccountID = "999999999999" }), signOpts{}), wantErr: "not allowed", signed: true},
 		{name: "SHA-1 digest", sig: east.sign(t, validIIDDoc(), signOpts{digest: []byte("sha1")}), wantErr: "want SHA-256"},
 		{name: "detached", sig: east.sign(t, validIIDDoc(), signOpts{detach: true}), wantErr: "no document"},
 		{name: "two signers", sig: east.sign(t, validIIDDoc(), signOpts{extra: &west}), wantErr: "2 signers"},
-		{name: "too old", sig: east.sign(t, validIIDDoc(), signOpts{}), maxAge: 30 * time.Minute, wantErr: "older than"},
-		{name: "pending in the future", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "2026-12-01T11:00:00Z" }), signOpts{}), wantErr: "in the future"},
-		{name: "no instance id", sig: east.sign(t, with(func(d *iidDoc) { d.InstanceID = "" }), signOpts{}), wantErr: "lacks"},
-		{name: "no pending time", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "" }), signOpts{}), wantErr: "decode document"},
+		{name: "too old", sig: east.sign(t, validIIDDoc(), signOpts{}), maxAge: 30 * time.Minute, wantErr: "older than", signed: true},
+		{name: "pending in the future", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "2026-12-01T11:00:00Z" }), signOpts{}), wantErr: "in the future", signed: true},
+		{name: "no instance id", sig: east.sign(t, with(func(d *iidDoc) { d.InstanceID = "" }), signOpts{}), wantErr: "lacks", signed: true},
+		{name: "no pending time", sig: east.sign(t, with(func(d *iidDoc) { d.PendingTime = "" }), signOpts{}), wantErr: "decode document", signed: true},
 		{name: "not json", sig: east.sign(t, "plain", signOpts{}), wantErr: "not JSON"},
 		{name: "empty", sig: "  ", wantErr: "empty"},
 		{name: "bad base64", sig: "!!!", wantErr: "base64"},
@@ -231,7 +242,39 @@ func TestAWSIIDAttest(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
 			}
+			if got := errors.Is(err, ErrDocumentUnverified); got == tc.signed {
+				t.Fatalf("errors.Is(err, ErrDocumentUnverified) = %v for %v", got, err)
+			}
 		})
+	}
+}
+
+// pkcs7's Verify ignores the signer's validity, and the startup check
+// does not cover a server that keeps running past NotAfter.
+func TestAWSIIDRefusesCertificateOutsideItsValidity(t *testing.T) {
+	east := newIIDSigner(t, "us-east-1")
+	now := iidNow
+	a, err := NewAWSIIDAttestor(AWSIIDConfig{
+		Certificates: map[string]*x509.Certificate{"us-east-1": east.cert},
+		Accounts:     []string{"111122223333"},
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := east.sign(t, validIIDDoc(), signOpts{})
+	if _, err := a.Attest(sig); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{east.cert.NotAfter.Add(time.Second), east.cert.NotBefore.Add(-time.Second)} {
+		now = at
+		_, err := a.Attest(sig)
+		if err == nil || !strings.Contains(err.Error(), "the certificate for region us-east-1 is valid from") {
+			t.Fatalf("at %s: want a validity error, got %v", at, err)
+		}
+		if !errors.Is(err, ErrDocumentRejected) || errors.Is(err, ErrDocumentUnverified) {
+			t.Fatalf("at %s: want a verified rejection, got %v", at, err)
+		}
 	}
 }
 

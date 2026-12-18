@@ -23,12 +23,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/smallstep/pkcs7"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 
 	"github.com/dyokto/omega/internal/server/api"
 	"github.com/dyokto/omega/internal/server/attest"
 	"github.com/dyokto/omega/internal/server/identity"
+	"github.com/dyokto/omega/internal/server/metrics"
 	"github.com/dyokto/omega/internal/server/policy"
 	"github.com/dyokto/omega/internal/server/storage"
 )
@@ -231,6 +233,9 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 		req        func(t *testing.T) api.AWSIIDAttestRequest
 		wantStatus int
 		wantAudit  string
+		// unverified: refused before the signature verified, so
+		// counted in omega_attest_unverified_total and not audited.
+		unverified bool
 	}{
 		{
 			name:     "signed by another key",
@@ -239,13 +244,22 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 				return api.AWSIIDAttestRequest{RSA2048: other.signIID(t, "i-1", time.Now()), CSR: attestCSR(t)}
 			},
 			wantStatus: http.StatusUnauthorized,
-			wantAudit:  "deny",
+			unverified: true,
 		},
 		{
 			name:     "garbage",
 			template: "spiffe://omega.local/aws/{instance_id}",
 			req: func(t *testing.T) api.AWSIIDAttestRequest {
 				return api.AWSIIDAttestRequest{RSA2048: "abc", CSR: attestCSR(t)}
+			},
+			wantStatus: http.StatusUnauthorized,
+			unverified: true,
+		},
+		{
+			name:     "signed, pending in the future",
+			template: "spiffe://omega.local/aws/{instance_id}",
+			req: func(t *testing.T) api.AWSIIDAttestRequest {
+				return api.AWSIIDAttestRequest{RSA2048: region.signIID(t, "i-1", time.Now().Add(time.Hour)), CSR: attestCSR(t)}
 			},
 			wantStatus: http.StatusUnauthorized,
 			wantAudit:  "deny",
@@ -272,12 +286,17 @@ func TestAttestAWSIIDRejections(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, store := newAWSIIDServer(t, region, tc.template)
+			unverified := metrics.AttestUnverified.WithLabelValues("aws_iid")
+			before := testutil.ToFloat64(unverified)
 			status, raw := postAWSIID(t, srv.URL, tc.req(t))
 			if status != tc.wantStatus {
 				t.Fatalf("status = %d, want %d (%s)", status, tc.wantStatus, raw)
 			}
 			if got := strings.Join(auditDecisions(t, store, "attest.aws_iid"), ","); got != tc.wantAudit {
 				t.Fatalf("audit = %q, want %q", got, tc.wantAudit)
+			}
+			if got, want := testutil.ToFloat64(unverified)-before, map[bool]float64{true: 1}[tc.unverified]; got != want {
+				t.Fatalf("omega_attest_unverified_total grew by %v, want %v", got, want)
 			}
 		})
 	}

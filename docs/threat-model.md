@@ -160,8 +160,11 @@ open CA. This is the threat the startup warning names.
   once (the instance's latest `pendingTime` is recorded), so a copied
   document cannot mint a second SVID
   ([ADR 0029](adr/0029-server-side-aws-instance-identity-attestation.md)).
-  Before the instance enrolls, anything that can read its metadata
-  service can enroll in its place; see
+  The document is not bound to the CSR key, so before the instance
+  enrolls, anything that can read its metadata service (another
+  process, or an SSRF that reaches IMDS) can enroll first with its own
+  key and lock the real agent out until a stop and start; require
+  IMDSv2 with a hop limit of 1 and see
   [docs/attest-aws-iid.md](attest-aws-iid.md#limits).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
