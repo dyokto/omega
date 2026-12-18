@@ -317,3 +317,22 @@ current-context: c
 		t.Fatalf("missing kubeconfig: %v", err)
 	}
 }
+
+func TestAgentPolicyServerFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		// A policy server only means something to the local PDP.
+		{[]string{"--map", "uid=0,id=spiffe://omega.local/x", "--policy-server", "https://pdp"}, "needs --local-pdp-addr"},
+		// The local PDP checks the URL it syncs from, not --server.
+		{[]string{"--local-pdp-addr", "127.0.0.1:0", "--server", "https://cp", "--policy-server", "http://pdp", "--insecure-unsigned-policy-bundles"}, "https --server (or --policy-server)"},
+	} {
+		cmd := newAgentCommand()
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(append(tc.args, "--socket", filepath.Join(t.TempDir(), "a.sock")))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: want %q, got %v", tc.args, tc.want, err)
+		}
+	}
+}

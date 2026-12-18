@@ -124,6 +124,9 @@ jobs:
           helm template omega charts/omega > /dev/null
           helm template omega charts/omega --set agent.k8sWorkloadAttestor.enabled=true > /dev/null
           helm template omega charts/omega --set 'server.uiProxy.proxies[0]=spiffe://omega.local/platform/ui' | grep -q -- '--ui-proxy=spiffe://omega.local/platform/ui'
+          helm template omega charts/omega --set server.role=policy | grep -A1 -- '- server$' | grep -q -- '- policy$'
+          ! helm template omega charts/omega --set server.role=identity --set 'server.domainRootAdmins[0]=spiffe://omega.local/admin' > /dev/null 2>&1
+          ! helm template omega charts/omega --set agent.localPDP.enabled=true --set agent.localPDP.tlsSecret=t --set agent.localPDP.policyServerURL=https://pdp > /dev/null 2>&1
       - name: helm template (TLS and client certificates)
         run: |
           tls=(--set agent.enabled=false --set server.tls.enabled=true --set server.tls.secretName=srv)

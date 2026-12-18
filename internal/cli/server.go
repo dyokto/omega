@@ -72,7 +72,20 @@ func buildK8sClient(kubeconfig string) (kubernetes.Interface, error) {
 	return kubernetes.NewForConfig(cfg)
 }
 
+// newServerCommand is `omega server`, which runs both roles in one
+// process, with `omega server identity` and `omega server policy` under
+// it to run one role each (ADR 0028).
 func newServerCommand() *cobra.Command {
+	cmd := newServerRoleCommand(api.RoleAll)
+	// Without this, a mistyped role would be taken as an argument and
+	// start the combined server.
+	cmd.Args = cobra.NoArgs
+	cmd.AddCommand(newServerRoleCommand(api.RoleIdentity), newServerRoleCommand(api.RolePolicy))
+	return cmd
+}
+
+func newServerRoleCommand(role api.Role) *cobra.Command {
+	serves := func(r api.Role) bool { return role&r != 0 }
 	var (
 		dataDir                    string
 		dbDSN                      string
@@ -154,10 +167,20 @@ func newServerCommand() *cobra.Command {
 		uiProxyMaxTokenTTL         time.Duration
 	)
 
+	use, short := "server", "Run the Omega control plane (Identity + Policy + Federation Hub)"
+	switch role {
+	case api.RoleIdentity:
+		use, short = "identity", "Run only the identity role: SVID and token issuance, trust bundles, federation"
+	case api.RolePolicy:
+		use, short = "policy", "Run only the policy role: domains, groups, SCIM, policies and the AuthZEN PDP"
+	}
 	cmd := &cobra.Command{
-		Use:   "server",
-		Short: "Run the Omega control plane (Identity + Policy + Federation Hub)",
+		Use:   use,
+		Short: short,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if role != api.RoleAll {
+				fmt.Fprintf(os.Stderr, "omega server: role=%s\n", role)
+			}
 			if err := os.MkdirAll(dataDir, 0o750); err != nil {
 				return fmt.Errorf("create data dir: %w", err)
 			}
@@ -216,8 +239,15 @@ func newServerCommand() *cobra.Command {
 			if identitySourceWLAPIJWT && strings.TrimSpace(identitySourceWLAPI) == "" {
 				return errors.New("--identity-source-workload-api-jwt requires --identity-source-workload-api")
 			}
-			switch sourceKind {
-			case identity.SourceBuiltIn:
+			switch {
+			case !serves(api.RoleIdentity):
+				// The policy role issues nothing and holds no trust
+				// material; callers authenticate against --client-ca.
+				ca, err = identity.NewTrustDomainOnlySource(strings.TrimSpace(trustDomain), strings.TrimSpace(issuerURL))
+				if err != nil {
+					return err
+				}
+			case sourceKind == identity.SourceBuiltIn:
 				// Omega issues its own SVIDs; --ca-backend selects the CA
 				// backend that signs them.
 				caCfg := identity.Config{
@@ -284,7 +314,7 @@ func newServerCommand() *cobra.Command {
 					// (case "", KindDisk), so the warning must cover both.
 					fmt.Fprintf(os.Stderr, "omega server: WARNING ca-backend=disk is a self-signed root for dev/eval only and is not recommended for production. Use --ca-backend=vault-pki, step-ca, aws-pca, gcp-cas or azure-keyvault for a managed CA (consuming an upstream SPIFFE issuer is tracked via --identity-source).\n")
 				}
-			case identity.SourceSPIREUpstream:
+			case sourceKind == identity.SourceSPIREUpstream:
 				// Omega consumes identities minted by an upstream SPIFFE
 				// trust domain and runs no local CA: the issuance routes
 				// report 501, and Omega serves the upstream trust bundle plus
@@ -363,23 +393,28 @@ func newServerCommand() *cobra.Command {
 
 			pdp := policy.New()
 			if policyDir != "" {
-				if err := pdp.LoadDir(policyDir); err != nil {
+				if err := loadPolicyDir(pdp, policyDir, role); err != nil {
 					return fmt.Errorf("policy: %w", err)
 				}
 			}
 
-			peers, err := parseFederatePeers(federateWith, federationAllowInsecure)
-			if err != nil {
-				return fmt.Errorf("federate-with: %w", err)
+			// Federation exchanges trust bundles, which the policy role
+			// does not hold.
+			var fed *federation.Registry
+			if serves(api.RoleIdentity) {
+				peers, err := parseFederatePeers(federateWith, federationAllowInsecure)
+				if err != nil {
+					return fmt.Errorf("federate-with: %w", err)
+				}
+				fed, err = federation.NewRegistry(ca.TrustDomain(), ca.BundlePEM(), peers, 30*time.Second)
+				if err != nil {
+					return fmt.Errorf("federation: %w", err)
+				}
+				// WithoutCancel: an event raised while the server shuts down
+				// still reaches the chain.
+				auditCtx := context.WithoutCancel(ctx)
+				fed.OnEvent(func(ev federation.Event) { recordFederationEvent(auditCtx, store, ev) })
 			}
-			fed, err := federation.NewRegistry(ca.TrustDomain(), ca.BundlePEM(), peers, 30*time.Second)
-			if err != nil {
-				return fmt.Errorf("federation: %w", err)
-			}
-			// WithoutCancel: an event raised while the server shuts down
-			// still reaches the chain.
-			auditCtx := context.WithoutCancel(ctx)
-			fed.OnEvent(func(ev federation.Event) { recordFederationEvent(auditCtx, store, ev) })
 
 			metrics.SetBuildInfo(version.Version)
 
@@ -436,9 +471,12 @@ func newServerCommand() *cobra.Command {
 			// restart and replicas serving the same bundle agree on it.
 			// It is numbered after the kept CAs are restored, so an
 			// unchanged trust set keeps its sequence across a restart.
-			bundleSeq, err := identity.NewDurableSequence(ca, identityStore{store}, ca.TrustDomain().String())
-			if err != nil {
-				return fmt.Errorf("number the trust bundle from the stored spiffe_sequence: %w", err)
+			var bundleSeq *identity.DurableSequence
+			if serves(api.RoleIdentity) {
+				bundleSeq, err = identity.NewDurableSequence(ca, identityStore{store}, ca.TrustDomain().String())
+				if err != nil {
+					return fmt.Errorf("number the trust bundle from the stored spiffe_sequence: %w", err)
+				}
 			}
 			if (auditKeyring != nil || reloadUpstream != nil || policyDir != "" || caReloader != nil || upstreamCADistrustFile != "") && len(sighupSignals) > 0 {
 				hup := make(chan os.Signal, 1)
@@ -486,7 +524,7 @@ func newServerCommand() *cobra.Command {
 							// without a restart. A bad file leaves the
 							// previous policy set in force.
 							if policyDir != "" {
-								if err := pdp.LoadDir(policyDir); err != nil {
+								if err := loadPolicyDir(pdp, policyDir, role); err != nil {
 									fmt.Fprintf(os.Stderr, "omega server: policy reload failed, keeping the previous policies: %v\n", err)
 								} else {
 									fmt.Fprintf(os.Stderr, "omega server: policies reloaded from %s\n", policyDir)
@@ -510,7 +548,9 @@ func newServerCommand() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "omega server: leader election enabled (postgres advisory lock)\n")
 			}
 
-			go fed.Run(ctx)
+			if fed != nil {
+				go fed.Run(ctx)
+			}
 
 			if upstreamFeed != nil {
 				if src, ok := ca.(identity.ReloadableSource); ok {
@@ -574,13 +614,17 @@ func newServerCommand() *cobra.Command {
 			}()
 
 			apiServer := api.NewServer(store, ca, pdp).
-				WithFederation(fed).
-				WithEnforceTokenExchangePolicy(enforceTokenExchangePol).
-				WithTokenExchangeAudiences(tokenExchangeAudiences...).
-				WithSPIFFEBundleRefreshHint(spiffeBundleRefreshHint).
-				WithBundleSequencer(bundleSeq).
+				WithRole(role).
 				WithRequireAuth(requireAuth).
 				WithEntityStoreSearch(entityStoreSearch)
+			if serves(api.RoleIdentity) {
+				apiServer = apiServer.
+					WithFederation(fed).
+					WithEnforceTokenExchangePolicy(enforceTokenExchangePol).
+					WithTokenExchangeAudiences(tokenExchangeAudiences...).
+					WithSPIFFEBundleRefreshHint(spiffeBundleRefreshHint).
+					WithBundleSequencer(bundleSeq)
+			}
 
 			if len(oidcIDPs) > 0 {
 				cfgs, err := parseOIDCIDPFlags(oidcIDPs)
@@ -678,9 +722,12 @@ func newServerCommand() *cobra.Command {
 			if requireAuth && clientCAFile == "" {
 				return errors.New("--require-auth needs --client-ca: caller authentication verifies client SVIDs against a CA bundle (mTLS); set --client-ca (and --tls-cert/--tls-key) or leave --require-auth off")
 			}
-			if requireAuth {
+			switch {
+			case requireAuth:
 				fmt.Fprintf(os.Stderr, "omega server: require-auth=true (mTLS-authenticated callers; cross-identity SVID issuance denied)\n")
-			} else {
+			case !serves(api.RoleIdentity):
+				fmt.Fprintf(os.Stderr, "omega server: WARNING require-auth=false: any client that reaches the listener can write domains, groups and policies and query the PDP. Set --require-auth=true with mTLS (see docs/threat-model.md S3).\n")
+			default:
 				fmt.Fprintf(os.Stderr, "omega server: WARNING require-auth=false: POST /v1/svid trusts the caller-asserted spiffe_id, so any client that reaches the listener can mint an SVID for any identity (open CA). Set --require-auth=true with mTLS to close this (see docs/threat-model.md S3).\n")
 			}
 
@@ -717,10 +764,10 @@ func newServerCommand() *cobra.Command {
 				}
 				apiServer = apiServer.WithSCIM(cfgs)
 			}
-			if requireAuth && auditKeyring == nil {
+			if serves(api.RolePolicy) && requireAuth && auditKeyring == nil {
 				fmt.Fprintln(os.Stderr, "omega server: WARN no --audit-hmac-key-file: stored Cedar policies are checked against an unkeyed audit chain, so a database writer can forge a policy together with the chain row that vouches for it")
 			}
-			if requireAuth && len(domainRootAdmins) == 0 {
+			if serves(api.RolePolicy) && requireAuth && len(domainRootAdmins) == 0 {
 				fmt.Fprintln(os.Stderr, "omega server: no --domain-root-admin set: under --require-auth nobody can create a top-level domain until one is configured")
 			}
 			// Project the domain tree into the policy engine before serving,
@@ -799,25 +846,14 @@ func newServerCommand() *cobra.Command {
 			"Use 'postgres://user:pass@host:port/dbname?sslmode=disable' to run against Postgres.")
 	cmd.Flags().StringVar(&httpAddr, "http-addr", "127.0.0.1:8080", "HTTP listen address (admin API + AuthZEN endpoint)")
 	cmd.Flags().StringVar(&trustDomain, "trust-domain", "omega.local", "SPIFFE trust domain")
-	cmd.Flags().StringVar(&issuerURL, "issuer-url", "",
-		"public OIDC issuer URL (e.g. https://omega.example.com). When set, JWT-SVIDs carry this as the `iss` claim and /.well-known/openid-configuration returns a discovery document. Required for AWS IAM OIDC trust, GCP WIF, and K8s ServiceAccount issuer trust. Omit to keep SPIFFE-only behaviour.")
+	issuerHelp := "public OIDC issuer URL (e.g. https://omega.example.com). When set, JWT-SVIDs carry this as the `iss` claim and /.well-known/openid-configuration returns a discovery document. Required for AWS IAM OIDC trust, GCP WIF, and K8s ServiceAccount issuer trust. Omit to keep SPIFFE-only behaviour."
+	if role == api.RolePolicy {
+		issuerHelp = "public base URL of this server (e.g. https://pdp.example.com). When set, /.well-known/authzen-configuration names the PDP and its endpoints under it; omit to leave AuthZEN discovery off."
+	}
+	cmd.Flags().StringVar(&issuerURL, "issuer-url", "", issuerHelp)
 	cmd.Flags().StringVar(&policyDir, "policy-dir", "", "directory of *.cedar policy files (and optional entities.json) to load at startup")
-	cmd.Flags().BoolVar(&entityStoreSearch, "authzen-search-entity-store", false,
-		"let the AuthZEN Search APIs resolve the search space from the Cedar entity store (--policy-dir/entities.json) when a request uses the spec's type-only pattern shape. Off by default: the entity store then bounds what is findable, so an identity it does not declare is invisible to enumeration. With this off, Search requires an explicit candidate list.")
 	cmd.Flags().StringVar(&otlpEndpoint, "otlp-endpoint", "", "OTLP/HTTP traces endpoint, host:port (overrides OTEL_EXPORTER_OTLP_ENDPOINT). Empty disables tracing.")
 	cmd.Flags().BoolVar(&otlpInsecure, "otlp-insecure", false, "send OTLP traces over plaintext HTTP (no TLS)")
-	cmd.Flags().StringArrayVar(&federateWith, "federate-with", nil,
-		"federate with a peer trust domain (repeatable). Format: 'name=<peer-trust-domain>,url=<https-base-url>[,url=<fallback-base-url>...]"+
-			"[,profile=https_web|https_spiffe][,endpoint_spiffe_id=spiffe://...][,endpoint_ca=<pem-file>][,endpoint_bundle=<pem-file>]'. "+
-			"The server fetches the peer's /v1/spiffe-bundle (falling back to /v1/bundle) and serves it from /v1/federation/bundles. "+
-			"The fetch authenticates the peer endpoint: profile=https_web (default) uses web-PKI (system roots or endpoint_ca) with hostname verification; "+
-			"profile=https_spiffe verifies the endpoint X.509-SVID against the pinned endpoint_spiffe_id, seeded from endpoint_bundle. "+
-			"Repeat url= for a peer served from more than one endpoint (one per region): each poll tries them in order and keeps the first bundle that verifies; "+
-			"when none answers, the last bundle fetched is still served. Every url of a peer shares its profile and endpoint parameters. "+
-			"URLs must be https unless --federation-allow-insecure is set.")
-	cmd.Flags().BoolVar(&federationAllowInsecure, "federation-allow-insecure", false,
-		"allow http:// (plaintext, UNAUTHENTICATED) --federate-with peer endpoints. "+
-			"A MITM can inject a rogue CA as a trusted federated anchor; use only for loopback/demo loops. Logged loudly when set.")
 	cmd.Flags().StringVar(&webhookURL, "audit-webhook-url", "",
 		"POST audit events to this URL as JSON batches. Empty disables the webhook forwarder.")
 	cmd.Flags().StringVar(&webhookSecret, "audit-webhook-secret", "",
@@ -831,148 +867,184 @@ func newServerCommand() *cobra.Command {
 			"0 (default) uses Omega's reserved key; override if you run multiple Omega clusters on one Postgres.")
 	cmd.Flags().DurationVar(&haPollEvery, "ha-poll-interval", time.Second,
 		"how often a follower retries to acquire the advisory lock.")
-	cmd.Flags().StringVar(&identitySource, "identity-source", "built-in",
-		"where SPIFFE identities come from. 'built-in' (default) means omega issues its own SVIDs via the --ca-backend CA. 'spire-upstream' means omega consumes identities minted by an upstream SPIRE/Istio trust domain (no local CA; issuance routes return 501) and serves only the authz + audit layer; it requires --identity-source-bundle and --trust-domain set to the upstream domain.")
-	cmd.Flags().StringVar(&identitySourceBundle, "identity-source-bundle", "",
-		"path to the upstream trust domain's X.509 bundle (PEM), e.g. the SPIRE/Istio root. One of this or --identity-source-workload-api is required when --identity-source=spire-upstream; this is the same trust material an operator wires into --client-ca. SIGHUP re-reads it, so an upstream CA rotation can be followed without a restart; a file that fails validation leaves the previous anchors in place.")
-	cmd.Flags().StringVar(&identitySourceJWTBundle, "identity-source-jwt-bundle", "",
-		"path to the upstream trust domain's JWT bundle (JWKS with EC P-256, EC P-384 or RSA signing keys). Optional with --identity-source-bundle; when set, omega serves these keys at /v1/jwt/bundle so agents validate upstream JWT-SVIDs locally. Without it, upstream consumption is X.509-only. Re-read on SIGHUP together with --identity-source-bundle.")
-	cmd.Flags().StringVar(&identitySourceWLAPI, "identity-source-workload-api", "",
-		"SPIFFE Workload API socket to follow the upstream trust bundle from, e.g. unix:///run/spire/sockets/agent.sock. The live alternative to --identity-source-bundle when --identity-source=spire-upstream: the upstream pushes its current anchors and every later rotation, so no file has to be kept in sync and no SIGHUP is involved. Must be a unix:// address - a network endpoint is dialled without transport security, and omega must be an attested workload of the endpoint it takes its trust anchors from.")
-	cmd.Flags().BoolVar(&identitySourceWLAPIJWT, "identity-source-workload-api-jwt", false,
-		"also follow the upstream JWT bundle over --identity-source-workload-api, serving those keys at /v1/jwt/bundle. Off by default so an X.509-only deployment does not depend on the JWT bundle. Every SPIRE jwt_key_type is consumed (EC P-256 as ES256, EC P-384 as ES384, RSA of 2048 to 8192 bits as RS256); an upstream JWKS with none of these fails startup closed rather than serving an empty JWKS.")
-	cmd.Flags().StringVar(&caBackend, "ca-backend", "disk",
-		"CA backend Kind. 'disk' (default) generates a self-signed root under --data-dir. 'vault-pki' delegates X.509-SVID signing to a Vault PKI engine; 'step-ca' delegates to Smallstep step-ca's /1.0/sign endpoint with a JWK provisioner OTT; 'aws-pca' delegates to AWS Private CA; 'gcp-cas' delegates to a Google Cloud Certificate Authority Service CA pool; for these the root key never sits on omega's disk while JWT-SVID signing stays local (see ADR 0005). 'azure-keyvault' keeps the CA key in Azure Key Vault or Managed HSM and signs both X.509-SVIDs and JWT-SVIDs through it (see ADR 0021).")
-	cmd.Flags().StringVar(&caAzureKVURL, "ca-azure-keyvault-url", "",
-		"Key Vault or Managed HSM URL, e.g. https://myvault.vault.azure.net. Required when --ca-backend=azure-keyvault. Credentials come from AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET or AZURE_FEDERATED_TOKEN_FILE, else a managed identity.")
-	cmd.Flags().StringVar(&caAzureKVKey, "ca-azure-keyvault-key", "",
-		"name of the EC P-256 key that signs as the CA. Required when --ca-backend=azure-keyvault.")
-	cmd.Flags().StringVar(&caAzureKVKeyVersion, "ca-azure-keyvault-key-version", "",
-		"key version to sign with. Empty uses the version that is current at startup and keeps it until restart.")
-	cmd.Flags().StringVar(&caAzureKVCACertFile, "ca-azure-keyvault-ca-cert", "",
-		"PEM file with the CA certificate for the key, plus any other CA certificates to trust beside it (a previous or next CA during a key rotation). Empty: omega self-signs one through Key Vault on first start and keeps it under --data-dir/ca. Set it when running more than one replica so they all serve the same CA.")
-	cmd.Flags().StringVar(&caVaultPKIAddr, "ca-vault-pki-addr", "",
-		"Vault address, e.g. https://vault.example:8200. Required when --ca-backend=vault-pki.")
-	cmd.Flags().StringVar(&caVaultPKIToken, "ca-vault-pki-token", "",
-		"Vault token sent as X-Vault-Token. Visible to other users via `ps`; production deployments should prefer --ca-vault-pki-token-file or the OMEGA_VAULT_PKI_TOKEN env var. Required when --ca-backend=vault-pki unless one of those is set.")
-	cmd.Flags().StringVar(&caVaultPKITokenFile, "ca-vault-pki-token-file", "",
-		"path to a file whose first line is the Vault token. Preferred over the literal --ca-vault-pki-token flag because the secret never touches argv.")
-	cmd.Flags().StringVar(&caVaultPKICACertFile, "ca-vault-pki-ca-cert", "",
-		"path to a PEM file with the Vault server's TLS trust anchor(s). Empty falls back to the system trust store; production Vault is almost always behind a private CA and must set this.")
-	cmd.Flags().StringVar(&caVaultPKIMount, "ca-vault-pki-mount", "pki",
-		"Vault PKI engine mount path. Default 'pki' matches the canonical mount name.")
-	cmd.Flags().StringVar(&caVaultPKIRole, "ca-vault-pki-role", "",
-		"Vault PKI role used to sign incoming CSRs. Required when --ca-backend=vault-pki.")
-	cmd.Flags().StringVar(&caStepCAURL, "ca-step-ca-url", "",
-		"step-ca base URL, e.g. https://ca.example:9000. Required when --ca-backend=step-ca.")
-	cmd.Flags().StringVar(&caStepCAProvisioner, "ca-step-ca-provisioner", "",
-		"name of the JWK provisioner configured in step-ca's ca.json. Required when --ca-backend=step-ca.")
-	cmd.Flags().StringVar(&caStepCAKeyFile, "ca-step-ca-provisioner-key-file", "",
-		"path to the PEM- or JSON-encoded private JWK that signs the one-time-token presented to step-ca on each /1.0/sign call. Required when --ca-backend=step-ca.")
-	cmd.Flags().StringVar(&caStepCACACertFile, "ca-step-ca-ca-cert", "",
-		"path to a PEM file with the step-ca server's TLS trust anchor(s). Empty falls back to the system trust store; production step-ca is almost always behind a private CA and must set this.")
-	cmd.Flags().StringVar(&caAWSPCAARN, "ca-aws-pca-arn", "",
-		"ARN of the AWS Private CA certificate authority that signs X.509-SVIDs. Required when --ca-backend=aws-pca. Credentials come from the standard AWS chain (environment, shared config, web identity / IRSA, ECS, instance metadata); omega needs acm-pca:IssueCertificate, acm-pca:GetCertificate and acm-pca:GetCertificateAuthorityCertificate on this CA.")
-	cmd.Flags().StringVar(&caAWSPCARegion, "ca-aws-pca-region", "",
-		"AWS region of the private CA. Empty takes the region from --ca-aws-pca-arn.")
-	cmd.Flags().StringVar(&caAWSPCAEndpoint, "ca-aws-pca-endpoint", "",
-		"override the ACM PCA API endpoint, e.g. a VPC interface endpoint URL; must be https (http only for a loopback host). Empty uses the SDK's regional default (AWS_USE_FIPS_ENDPOINT selects the FIPS endpoint).")
-	cmd.Flags().StringVar(&caAWSPCATemplateARN, "ca-aws-pca-template-arn", "",
-		"certificate template ARN. Empty uses EndEntityCertificate_APIPassthrough/V1 in the CA's partition. Any override must be an API-passthrough end-entity template, because the SPIFFE ID is passed as an API SAN.")
-	cmd.Flags().StringVar(&caAWSPCASigningAlgorithm, "ca-aws-pca-signing-algorithm", "",
-		"IssueCertificate signing algorithm, e.g. SHA256WITHECDSA or SHA256WITHRSA. Empty infers it from the CA certificate's key.")
-	cmd.Flags().StringVar(&caAWSPCABundle, "ca-aws-pca-bundle", identity.AWSPCABundleChain,
-		"which CA certificates the served trust bundle holds: 'chain' (the issuing CA and the chain above it to the root) or 'issuing' (the issuing CA alone). 'issuing' keeps other subordinates of the same root from being trusted for the trust domain, but peers and federation partners must accept a CA that is not self-signed as a trust anchor.")
-	cmd.Flags().StringVar(&caGCPCASPool, "ca-gcp-cas-pool", "",
-		"Certificate Authority Service CA pool, as projects/<project>/locations/<location>/caPools/<pool>. Required when --ca-backend=gcp-cas. Credentials come from Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, GKE Workload Identity, or the metadata server); the identity needs roles/privateca.certificateRequester and roles/privateca.poolReader on the pool, and the pool's issuance policy must allow SAN passthrough.")
-	cmd.Flags().StringVar(&caGCPCASEndpoint, "ca-gcp-cas-endpoint", "",
-		"Certificate Authority Service API base URL. Empty uses https://privateca.googleapis.com; set it for a Private Service Connect or regional endpoint. Must be https except for a loopback host.")
-	cmd.Flags().StringVar(&caGCPCASIssuingCA, "ca-gcp-cas-issuing-ca", "",
-		"optional CA id inside the pool that signs every SVID, overriding the pool's load balancing across its CAs.")
-	cmd.Flags().StringVar(&caGCPCASTemplate, "ca-gcp-cas-certificate-template", "",
-		"optional certificate template applied to every SVID, as projects/<project>/locations/<location>/certificateTemplates/<template>.")
-
-	cmd.Flags().StringArrayVar(&oidcIDPs, "oidc-idp", nil,
-		"register an upstream OIDC IdP (repeatable). Format: 'name=corp,issuer=https://keycloak/realms/x,audience=omega-clients,template=spiffe://<td>/humans/{idp}/{preferred_username}'. The audience= key is required and takes one or more values separated by ';'; it is the set of `aud` values an incoming ID token must match, so tokens minted for other relying parties at the same issuer are rejected. Workloads call POST /v1/oidc/exchange with {idp, id_token, audience} to swap an external ID token for an omega JWT-SVID under the rendered SPIFFE ID.")
-
-	cmd.Flags().StringArrayVar(&idJAGIDPs, "id-jag-idp", nil,
-		"trust an IdP to issue ID-JAGs (Identity Assertion JWT Authorization Grants) for omega (repeatable). Format: 'name=corp,issuer=https://idp.example.com,template=spiffe://<td>/humans/{idp}/{sub}[,resource=<uri>]...'. The optional resource= key (repeatable) lists the resources an ID-JAG from this IdP grants when it carries no resource claim, as Keycloak's never does; without it such an ID-JAG is refused. Enables POST /oauth2/token: a client authenticated by its SPIFFE ID (mTLS X.509-SVID, or a JWT-SVID client_assertion of type jwt-spiffe) presents the ID-JAG as a jwt-bearer assertion and receives an RFC 9068 access token (typ at+jwt) with the user in sub and the client in act and client_id. Requires --issuer-url; the ID-JAG's aud must equal it and its client_id must equal the client's SPIFFE ID. Requires --require-auth (the client binding is its mTLS X.509-SVID) unless --id-jag-insecure-client-binding is set. Every grant is evaluated by Cedar as Action::\"token.id_jag\" (default deny), so --policy-dir needs a permit.")
-	cmd.Flags().StringArrayVar(&idJAGClients, "id-jag-client", nil,
-		"register a standard OAuth client_id for the ID-JAG grant (repeatable). Format: 'client_id=ema-app,spiffe_id=spiffe://<td>/agents/ema-app,jwks_file=./ema-app-jwks.json'. The client has no SPIFFE identity of its own: it authenticates to POST /oauth2/token with private_key_jwt (client_assertion_type jwt-bearer, iss=sub=client_id, aud is the issuer as a string, single-use jti) signed by a key in jwks_file, and the ID-JAG's client_id must equal the registered client_id. The optional idp=<name> limits the client to ID-JAGs from that --id-jag-idp. A key may belong to only one client_id. Omega issues the token for the bound spiffe_id, so policy and audit see that identity. Requires --id-jag-idp; with --client-ca it also requires --client-cert-optional, since the client has no certificate. No client_secret and no dynamic registration.")
-	cmd.Flags().DurationVar(&idJAGMaxAssertionTTL, "id-jag-max-assertion-ttl", api.DefaultIDJAGMaxAssertionTTL,
-		"reject ID-JAGs, and JWT-SVID client assertions, whose exp - iat exceeds this. Issued tokens never outlive the ID-JAG.")
-	cmd.Flags().BoolVar(&idJAGInsecureClientBinding, "id-jag-insecure-client-binding", false,
-		"allow --id-jag-idp without --require-auth. Clients then authenticate with a JWT-SVID anyone can mint, so an ID-JAG is not bound to its client. Development and demos only.")
-
-	cmd.Flags().BoolVar(&k8sAttestEnable, "k8s-attest", false,
-		"enable the POST /v1/attest/k8s endpoint: workloads present a ServiceAccount projected token + CSR, omega validates the token via TokenReview, and issues an X.509-SVID derived from the (namespace, serviceaccount[, podname]) triple.")
-	cmd.Flags().StringVar(&k8sSVIDTemplate, "k8s-svid-template",
-		"spiffe://omega.local/k8s/{namespace}/{serviceaccount}",
-		"SPIFFE ID template for k8s-attested SVIDs. Placeholders: {namespace}, {serviceaccount}, {podname}. The rendered ID must lie in --trust-domain.")
-	cmd.Flags().StringSliceVar(&k8sTokenAudiences, "k8s-token-audience", nil,
-		"expected audience(s) on the projected token (repeat to allow more than one). Required when --k8s-attest=true: set to the URL workloads use to reach omega (e.g. https://omega.example.com) so a replayed default ServiceAccount token, which carries no such audience, is rejected.")
-	cmd.Flags().StringVar(&k8sKubeconfig, "kubeconfig", "",
-		"path to a kubeconfig for out-of-cluster runs (used by --k8s-attest). Empty = use the in-cluster ServiceAccount config, falling back to the default kubeconfig discovery if that fails.")
-
 	cmd.Flags().StringVar(&auditOTLPEndpoint, "audit-otlp-endpoint", "",
 		"OTLP/HTTP-protobuf logs endpoint (e.g. otel-collector:4318 or https://otel.example.com). Empty disables OTLP audit forwarding. /v1/logs is appended automatically.")
 	cmd.Flags().BoolVar(&auditOTLPInsecure, "audit-otlp-insecure", false,
 		"use the http scheme when --audit-otlp-endpoint omits one. Ignored when the endpoint already specifies http:// or https://.")
 	cmd.Flags().StringArrayVar(&auditOTLPHeaders, "audit-otlp-header", nil,
 		"extra HTTP header on each OTLP export, format 'Key: value'. Repeatable; use to inject auth tokens (e.g. 'Authorization: Bearer ...').")
-
 	cmd.Flags().StringVar(&auditHMACKeyFile, "audit-hmac-key-file", "",
 		"path to a JSON keyring that MACs the audit hash chain with HMAC-SHA-256 (H1). "+
 			"Shape: {\"active_key_id\":\"<id>\",\"keys\":[{\"id\":\"<id>\",\"secret\":\"<base64 >=16 bytes>\"}, ...]}. "+
 			"The active key signs new rows; retired keys stay listed so old rows remain verifiable. "+
 			"Each row records its key_id. Empty (default) keeps the legacy unkeyed chain for backward "+
 			"compatibility. Keep this file outside --data-dir and out of DB backups; SIGHUP reloads it for rotation.")
-
-	cmd.Flags().StringArrayVar(&tokenExchangeAudiences, "token-exchange-audience", []string{api.DefaultTokenExchangeAudience},
-		"audience that marks a token as issued for POST /v1/token/exchange (repeatable). The actor token must carry one, and so must "+
-			"the subject token unless the actor already holds it. --issuer-url is always accepted too.")
-	cmd.Flags().BoolVar(&enforceTokenExchangePol, "enforce-token-exchange-policy", false,
-		"evaluate POST /v1/token/exchange through the loaded Cedar policy set "+
-			"(action=token.exchange, default-deny). When false, only the built-in "+
-			"impersonation guard is enforced.")
-
-	cmd.Flags().DurationVar(&spiffeBundleRefreshHint, "spiffe-bundle-refresh-hint", 5*time.Minute,
-		"value advertised as `spiffe_refresh_hint` in the SPIFFE Trust Domain Format "+
-			"document served at GET /v1/spiffe-bundle. The recommended minimum "+
-			"interval between peer re-fetches.")
-
 	cmd.Flags().StringVar(&tlsCertFile, "tls-cert", "",
 		"PEM certificate (chain) for the HTTP listener. Set together with --tls-key to serve HTTPS; leave both empty (default) to serve plaintext HTTP for backward compatibility.")
 	cmd.Flags().StringVar(&tlsKeyFile, "tls-key", "",
 		"PEM private key matching --tls-cert. Required when --tls-cert is set.")
 	cmd.Flags().StringVar(&clientCAFile, "client-ca", "",
 		"PEM CA bundle used to require and verify client certificates (mutual TLS). When set, the listener rejects any client whose certificate does not chain to this bundle, and requires a certificate on every connection unless --client-cert-optional. Requires --tls-cert/--tls-key. Empty (default) disables client-cert verification.")
-	cmd.Flags().StringArrayVar(&scimIDPs, "scim-idp", nil,
-		"let an identity provider provision users and groups over SCIM 2.0 at /scim/v2/<name>/ (repeatable), as 'name=<name>,domain=<domain>,token-file=<path>[,template=<spiffe-id-template>]'. The provider authenticates with the bearer token in token-file, its groups are created in domain, and each user's memberships go to the SPIFFE ID the template gives ({idp}, {externalId}, {userName}; default spiffe://<trust-domain>/humans/{idp}/{externalId}).")
-	cmd.Flags().StringArrayVar(&domainRootAdmins, "domain-root-admin", nil,
-		"SPIFFE ID allowed to create top-level domains and administer every domain (repeatable). Enforced only with --require-auth; below the top level, a domain's own admins (set at creation or through POST /v1/domains/{name}/admins) administer it and every domain under it.")
-	cmd.Flags().StringArrayVar(&joinTokenPrefixes, "join-token-id-prefix", nil,
-		"SPIFFE ID prefix, ending in '/', that join tokens may give an identity under (repeatable), e.g. spiffe://omega.local/nodes/. Under --require-auth POST /v1/join-tokens is refused until one is set. A --domain-root-admin or --ui-proxy ID is refused whatever the prefix. See docs/join-token.md.")
-	cmd.Flags().DurationVar(&upstreamCAGrace, "upstream-ca-grace", 0,
-		"with --ca-backend=vault-pki, step-ca or aws-pca, how long a CA the issuer stops publishing stays in Omega's served bundle, so SVIDs it signed keep verifying for peers through a rotation (never past the CA's expiry), e.g. 24h. Off by default: Omega cannot tell a rotation from a revocation, so a CA kept this way stays trusted even if the issuer withdrew it because it was compromised, until --upstream-ca-distrust drops it.")
-	cmd.Flags().StringVar(&upstreamCADistrustFile, "upstream-ca-distrust", "",
-		"with --ca-backend=vault-pki, step-ca or aws-pca, a file of SHA-256 fingerprints (hex, one per line, '#' comments) of CAs never to keep after the issuer stops publishing them. Re-read on SIGHUP, so a CA kept from a rotation can be dropped at once, without a restart, after a compromise.")
-	cmd.Flags().StringVar(&bundleSigningKeyFile, "policy-bundle-signing-key", "",
-		"ECDSA P-256 private key (PEM) that signs every policy bundle served to node agents, so they can verify it with --policy-bundle-key independently of TLS. Every replica must use the same key.")
-	cmd.Flags().StringArrayVar(&decisionRecorders, "decision-recorder", nil,
-		"SPIFFE ID, or a prefix ending in '/', allowed to read GET /v1/policy/bundle and record decisions through POST /v1/audit/decisions (repeatable): the node agents running --local-pdp-addr. Needs --require-auth; with none set both endpoints refuse every caller.")
 	cmd.Flags().BoolVar(&clientCertOptional, "client-cert-optional", false,
 		"with --client-ca and --require-auth, verify a client certificate when one is presented instead of requiring it on every connection. Endpoints gated by --require-auth still require a verified SPIFFE client certificate; ungated ones become reachable without one: health and leader state, GET /v1/domains, the trust and federation bundles, discovery documents, /metrics, the enrollment paths, and POST /oauth2/token, which authenticates its own client. See ADR 0012. Lets JWT-SVID clients use the spiffe_jwt method of the ID-JAG grant under --require-auth.")
-	cmd.Flags().StringArrayVar(&uiProxies, "ui-proxy", nil,
-		"SPIFFE ID of a web UI server trusted to act for a signed-in person (repeatable). When such a caller presents a person's JWT-SVID from POST /v1/oidc/exchange in the "+api.UserTokenHeader+" header, the policy API (/v1/policies) authorizes and audits the request as that person, recording the proxy as via. Needs --require-auth and --oidc-idp; a proxy may not also be a --domain-root-admin. See ADR 0023.")
-	cmd.Flags().StringVar(&uiProxyAudience, "ui-proxy-audience", api.DefaultUIProxyAudience,
-		"with --ui-proxy, the audience a person's JWT-SVID must carry, and nothing else: the UI asks for it at POST /v1/oidc/exchange.")
-	cmd.Flags().DurationVar(&uiProxyMaxTokenTTL, "ui-proxy-max-token-ttl", api.DefaultUIProxyMaxTokenTTL,
-		"with --ui-proxy, the longest lifetime (exp - iat) a person's JWT-SVID may have. A longer one is refused, so a stolen token is short-lived.")
 	cmd.Flags().BoolVar(&requireAuth, "require-auth", false,
 		"require an authenticated caller on every write / PDP / issuance endpoint: the request must arrive over mTLS with a verified client certificate carrying a spiffe:// URI SAN, and SVID issuance is bound to that caller (self-renewal only; minting a different identity is denied). Default false keeps today's open, unauthenticated behaviour. Requires --client-ca. Public reads (/healthz, /v1/leader, GET /v1/bundle, GET /v1/domains) and the attestation enrollment paths stay reachable. See docs/threat-model.md (S3).")
 
+	if serves(api.RoleIdentity) {
+		cmd.Flags().StringArrayVar(&federateWith, "federate-with", nil,
+			"federate with a peer trust domain (repeatable). Format: 'name=<peer-trust-domain>,url=<https-base-url>[,url=<fallback-base-url>...]"+
+				"[,profile=https_web|https_spiffe][,endpoint_spiffe_id=spiffe://...][,endpoint_ca=<pem-file>][,endpoint_bundle=<pem-file>]'. "+
+				"The server fetches the peer's /v1/spiffe-bundle (falling back to /v1/bundle) and serves it from /v1/federation/bundles. "+
+				"The fetch authenticates the peer endpoint: profile=https_web (default) uses web-PKI (system roots or endpoint_ca) with hostname verification; "+
+				"profile=https_spiffe verifies the endpoint X.509-SVID against the pinned endpoint_spiffe_id, seeded from endpoint_bundle. "+
+				"Repeat url= for a peer served from more than one endpoint (one per region): each poll tries them in order and keeps the first bundle that verifies; "+
+				"when none answers, the last bundle fetched is still served. Every url of a peer shares its profile and endpoint parameters. "+
+				"URLs must be https unless --federation-allow-insecure is set.")
+		cmd.Flags().BoolVar(&federationAllowInsecure, "federation-allow-insecure", false,
+			"allow http:// (plaintext, UNAUTHENTICATED) --federate-with peer endpoints. "+
+				"A MITM can inject a rogue CA as a trusted federated anchor; use only for loopback/demo loops. Logged loudly when set.")
+		cmd.Flags().StringVar(&identitySource, "identity-source", "built-in",
+			"where SPIFFE identities come from. 'built-in' (default) means omega issues its own SVIDs via the --ca-backend CA. 'spire-upstream' means omega consumes identities minted by an upstream SPIRE/Istio trust domain (no local CA; issuance routes return 501) and serves only the authz + audit layer; it requires --identity-source-bundle and --trust-domain set to the upstream domain.")
+		cmd.Flags().StringVar(&identitySourceBundle, "identity-source-bundle", "",
+			"path to the upstream trust domain's X.509 bundle (PEM), e.g. the SPIRE/Istio root. One of this or --identity-source-workload-api is required when --identity-source=spire-upstream; this is the same trust material an operator wires into --client-ca. SIGHUP re-reads it, so an upstream CA rotation can be followed without a restart; a file that fails validation leaves the previous anchors in place.")
+		cmd.Flags().StringVar(&identitySourceJWTBundle, "identity-source-jwt-bundle", "",
+			"path to the upstream trust domain's JWT bundle (JWKS with EC P-256, EC P-384 or RSA signing keys). Optional with --identity-source-bundle; when set, omega serves these keys at /v1/jwt/bundle so agents validate upstream JWT-SVIDs locally. Without it, upstream consumption is X.509-only. Re-read on SIGHUP together with --identity-source-bundle.")
+		cmd.Flags().StringVar(&identitySourceWLAPI, "identity-source-workload-api", "",
+			"SPIFFE Workload API socket to follow the upstream trust bundle from, e.g. unix:///run/spire/sockets/agent.sock. The live alternative to --identity-source-bundle when --identity-source=spire-upstream: the upstream pushes its current anchors and every later rotation, so no file has to be kept in sync and no SIGHUP is involved. Must be a unix:// address - a network endpoint is dialled without transport security, and omega must be an attested workload of the endpoint it takes its trust anchors from.")
+		cmd.Flags().BoolVar(&identitySourceWLAPIJWT, "identity-source-workload-api-jwt", false,
+			"also follow the upstream JWT bundle over --identity-source-workload-api, serving those keys at /v1/jwt/bundle. Off by default so an X.509-only deployment does not depend on the JWT bundle. Every SPIRE jwt_key_type is consumed (EC P-256 as ES256, EC P-384 as ES384, RSA of 2048 to 8192 bits as RS256); an upstream JWKS with none of these fails startup closed rather than serving an empty JWKS.")
+		cmd.Flags().StringVar(&caBackend, "ca-backend", "disk",
+			"CA backend Kind. 'disk' (default) generates a self-signed root under --data-dir. 'vault-pki' delegates X.509-SVID signing to a Vault PKI engine; 'step-ca' delegates to Smallstep step-ca's /1.0/sign endpoint with a JWK provisioner OTT; 'aws-pca' delegates to AWS Private CA; 'gcp-cas' delegates to a Google Cloud Certificate Authority Service CA pool; for these the root key never sits on omega's disk while JWT-SVID signing stays local (see ADR 0005). 'azure-keyvault' keeps the CA key in Azure Key Vault or Managed HSM and signs both X.509-SVIDs and JWT-SVIDs through it (see ADR 0021).")
+		cmd.Flags().StringVar(&caAzureKVURL, "ca-azure-keyvault-url", "",
+			"Key Vault or Managed HSM URL, e.g. https://myvault.vault.azure.net. Required when --ca-backend=azure-keyvault. Credentials come from AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET or AZURE_FEDERATED_TOKEN_FILE, else a managed identity.")
+		cmd.Flags().StringVar(&caAzureKVKey, "ca-azure-keyvault-key", "",
+			"name of the EC P-256 key that signs as the CA. Required when --ca-backend=azure-keyvault.")
+		cmd.Flags().StringVar(&caAzureKVKeyVersion, "ca-azure-keyvault-key-version", "",
+			"key version to sign with. Empty uses the version that is current at startup and keeps it until restart.")
+		cmd.Flags().StringVar(&caAzureKVCACertFile, "ca-azure-keyvault-ca-cert", "",
+			"PEM file with the CA certificate for the key, plus any other CA certificates to trust beside it (a previous or next CA during a key rotation). Empty: omega self-signs one through Key Vault on first start and keeps it under --data-dir/ca. Set it when running more than one replica so they all serve the same CA.")
+		cmd.Flags().StringVar(&caVaultPKIAddr, "ca-vault-pki-addr", "",
+			"Vault address, e.g. https://vault.example:8200. Required when --ca-backend=vault-pki.")
+		cmd.Flags().StringVar(&caVaultPKIToken, "ca-vault-pki-token", "",
+			"Vault token sent as X-Vault-Token. Visible to other users via `ps`; production deployments should prefer --ca-vault-pki-token-file or the OMEGA_VAULT_PKI_TOKEN env var. Required when --ca-backend=vault-pki unless one of those is set.")
+		cmd.Flags().StringVar(&caVaultPKITokenFile, "ca-vault-pki-token-file", "",
+			"path to a file whose first line is the Vault token. Preferred over the literal --ca-vault-pki-token flag because the secret never touches argv.")
+		cmd.Flags().StringVar(&caVaultPKICACertFile, "ca-vault-pki-ca-cert", "",
+			"path to a PEM file with the Vault server's TLS trust anchor(s). Empty falls back to the system trust store; production Vault is almost always behind a private CA and must set this.")
+		cmd.Flags().StringVar(&caVaultPKIMount, "ca-vault-pki-mount", "pki",
+			"Vault PKI engine mount path. Default 'pki' matches the canonical mount name.")
+		cmd.Flags().StringVar(&caVaultPKIRole, "ca-vault-pki-role", "",
+			"Vault PKI role used to sign incoming CSRs. Required when --ca-backend=vault-pki.")
+		cmd.Flags().StringVar(&caStepCAURL, "ca-step-ca-url", "",
+			"step-ca base URL, e.g. https://ca.example:9000. Required when --ca-backend=step-ca.")
+		cmd.Flags().StringVar(&caStepCAProvisioner, "ca-step-ca-provisioner", "",
+			"name of the JWK provisioner configured in step-ca's ca.json. Required when --ca-backend=step-ca.")
+		cmd.Flags().StringVar(&caStepCAKeyFile, "ca-step-ca-provisioner-key-file", "",
+			"path to the PEM- or JSON-encoded private JWK that signs the one-time-token presented to step-ca on each /1.0/sign call. Required when --ca-backend=step-ca.")
+		cmd.Flags().StringVar(&caStepCACACertFile, "ca-step-ca-ca-cert", "",
+			"path to a PEM file with the step-ca server's TLS trust anchor(s). Empty falls back to the system trust store; production step-ca is almost always behind a private CA and must set this.")
+		cmd.Flags().StringVar(&caAWSPCAARN, "ca-aws-pca-arn", "",
+			"ARN of the AWS Private CA certificate authority that signs X.509-SVIDs. Required when --ca-backend=aws-pca. Credentials come from the standard AWS chain (environment, shared config, web identity / IRSA, ECS, instance metadata); omega needs acm-pca:IssueCertificate, acm-pca:GetCertificate and acm-pca:GetCertificateAuthorityCertificate on this CA.")
+		cmd.Flags().StringVar(&caAWSPCARegion, "ca-aws-pca-region", "",
+			"AWS region of the private CA. Empty takes the region from --ca-aws-pca-arn.")
+		cmd.Flags().StringVar(&caAWSPCAEndpoint, "ca-aws-pca-endpoint", "",
+			"override the ACM PCA API endpoint, e.g. a VPC interface endpoint URL; must be https (http only for a loopback host). Empty uses the SDK's regional default (AWS_USE_FIPS_ENDPOINT selects the FIPS endpoint).")
+		cmd.Flags().StringVar(&caAWSPCATemplateARN, "ca-aws-pca-template-arn", "",
+			"certificate template ARN. Empty uses EndEntityCertificate_APIPassthrough/V1 in the CA's partition. Any override must be an API-passthrough end-entity template, because the SPIFFE ID is passed as an API SAN.")
+		cmd.Flags().StringVar(&caAWSPCASigningAlgorithm, "ca-aws-pca-signing-algorithm", "",
+			"IssueCertificate signing algorithm, e.g. SHA256WITHECDSA or SHA256WITHRSA. Empty infers it from the CA certificate's key.")
+		cmd.Flags().StringVar(&caAWSPCABundle, "ca-aws-pca-bundle", identity.AWSPCABundleChain,
+			"which CA certificates the served trust bundle holds: 'chain' (the issuing CA and the chain above it to the root) or 'issuing' (the issuing CA alone). 'issuing' keeps other subordinates of the same root from being trusted for the trust domain, but peers and federation partners must accept a CA that is not self-signed as a trust anchor.")
+		cmd.Flags().StringVar(&caGCPCASPool, "ca-gcp-cas-pool", "",
+			"Certificate Authority Service CA pool, as projects/<project>/locations/<location>/caPools/<pool>. Required when --ca-backend=gcp-cas. Credentials come from Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, GKE Workload Identity, or the metadata server); the identity needs roles/privateca.certificateRequester and roles/privateca.poolReader on the pool, and the pool's issuance policy must allow SAN passthrough.")
+		cmd.Flags().StringVar(&caGCPCASEndpoint, "ca-gcp-cas-endpoint", "",
+			"Certificate Authority Service API base URL. Empty uses https://privateca.googleapis.com; set it for a Private Service Connect or regional endpoint. Must be https except for a loopback host.")
+		cmd.Flags().StringVar(&caGCPCASIssuingCA, "ca-gcp-cas-issuing-ca", "",
+			"optional CA id inside the pool that signs every SVID, overriding the pool's load balancing across its CAs.")
+		cmd.Flags().StringVar(&caGCPCASTemplate, "ca-gcp-cas-certificate-template", "",
+			"optional certificate template applied to every SVID, as projects/<project>/locations/<location>/certificateTemplates/<template>.")
+		cmd.Flags().StringArrayVar(&oidcIDPs, "oidc-idp", nil,
+			"register an upstream OIDC IdP (repeatable). Format: 'name=corp,issuer=https://keycloak/realms/x,audience=omega-clients,template=spiffe://<td>/humans/{idp}/{preferred_username}'. The audience= key is required and takes one or more values separated by ';'; it is the set of `aud` values an incoming ID token must match, so tokens minted for other relying parties at the same issuer are rejected. Workloads call POST /v1/oidc/exchange with {idp, id_token, audience} to swap an external ID token for an omega JWT-SVID under the rendered SPIFFE ID.")
+		cmd.Flags().StringArrayVar(&idJAGIDPs, "id-jag-idp", nil,
+			"trust an IdP to issue ID-JAGs (Identity Assertion JWT Authorization Grants) for omega (repeatable). Format: 'name=corp,issuer=https://idp.example.com,template=spiffe://<td>/humans/{idp}/{sub}[,resource=<uri>]...'. The optional resource= key (repeatable) lists the resources an ID-JAG from this IdP grants when it carries no resource claim, as Keycloak's never does; without it such an ID-JAG is refused. Enables POST /oauth2/token: a client authenticated by its SPIFFE ID (mTLS X.509-SVID, or a JWT-SVID client_assertion of type jwt-spiffe) presents the ID-JAG as a jwt-bearer assertion and receives an RFC 9068 access token (typ at+jwt) with the user in sub and the client in act and client_id. Requires --issuer-url; the ID-JAG's aud must equal it and its client_id must equal the client's SPIFFE ID. Requires --require-auth (the client binding is its mTLS X.509-SVID) unless --id-jag-insecure-client-binding is set. Every grant is evaluated by Cedar as Action::\"token.id_jag\" (default deny), so --policy-dir needs a permit.")
+		cmd.Flags().StringArrayVar(&idJAGClients, "id-jag-client", nil,
+			"register a standard OAuth client_id for the ID-JAG grant (repeatable). Format: 'client_id=ema-app,spiffe_id=spiffe://<td>/agents/ema-app,jwks_file=./ema-app-jwks.json'. The client has no SPIFFE identity of its own: it authenticates to POST /oauth2/token with private_key_jwt (client_assertion_type jwt-bearer, iss=sub=client_id, aud is the issuer as a string, single-use jti) signed by a key in jwks_file, and the ID-JAG's client_id must equal the registered client_id. The optional idp=<name> limits the client to ID-JAGs from that --id-jag-idp. A key may belong to only one client_id. Omega issues the token for the bound spiffe_id, so policy and audit see that identity. Requires --id-jag-idp; with --client-ca it also requires --client-cert-optional, since the client has no certificate. No client_secret and no dynamic registration.")
+		cmd.Flags().DurationVar(&idJAGMaxAssertionTTL, "id-jag-max-assertion-ttl", api.DefaultIDJAGMaxAssertionTTL,
+			"reject ID-JAGs, and JWT-SVID client assertions, whose exp - iat exceeds this. Issued tokens never outlive the ID-JAG.")
+		cmd.Flags().BoolVar(&idJAGInsecureClientBinding, "id-jag-insecure-client-binding", false,
+			"allow --id-jag-idp without --require-auth. Clients then authenticate with a JWT-SVID anyone can mint, so an ID-JAG is not bound to its client. Development and demos only.")
+		cmd.Flags().BoolVar(&k8sAttestEnable, "k8s-attest", false,
+			"enable the POST /v1/attest/k8s endpoint: workloads present a ServiceAccount projected token + CSR, omega validates the token via TokenReview, and issues an X.509-SVID derived from the (namespace, serviceaccount[, podname]) triple.")
+		cmd.Flags().StringVar(&k8sSVIDTemplate, "k8s-svid-template",
+			"spiffe://omega.local/k8s/{namespace}/{serviceaccount}",
+			"SPIFFE ID template for k8s-attested SVIDs. Placeholders: {namespace}, {serviceaccount}, {podname}. The rendered ID must lie in --trust-domain.")
+		cmd.Flags().StringSliceVar(&k8sTokenAudiences, "k8s-token-audience", nil,
+			"expected audience(s) on the projected token (repeat to allow more than one). Required when --k8s-attest=true: set to the URL workloads use to reach omega (e.g. https://omega.example.com) so a replayed default ServiceAccount token, which carries no such audience, is rejected.")
+		cmd.Flags().StringVar(&k8sKubeconfig, "kubeconfig", "",
+			"path to a kubeconfig for out-of-cluster runs (used by --k8s-attest). Empty = use the in-cluster ServiceAccount config, falling back to the default kubeconfig discovery if that fails.")
+		cmd.Flags().StringArrayVar(&tokenExchangeAudiences, "token-exchange-audience", []string{api.DefaultTokenExchangeAudience},
+			"audience that marks a token as issued for POST /v1/token/exchange (repeatable). The actor token must carry one, and so must "+
+				"the subject token unless the actor already holds it. --issuer-url is always accepted too.")
+		cmd.Flags().BoolVar(&enforceTokenExchangePol, "enforce-token-exchange-policy", false,
+			"evaluate POST /v1/token/exchange through the loaded Cedar policy set "+
+				"(action=token.exchange, default-deny). When false, only the built-in "+
+				"impersonation guard is enforced.")
+		cmd.Flags().DurationVar(&spiffeBundleRefreshHint, "spiffe-bundle-refresh-hint", 5*time.Minute,
+			"value advertised as `spiffe_refresh_hint` in the SPIFFE Trust Domain Format "+
+				"document served at GET /v1/spiffe-bundle. The recommended minimum "+
+				"interval between peer re-fetches.")
+		cmd.Flags().DurationVar(&upstreamCAGrace, "upstream-ca-grace", 0,
+			"with --ca-backend=vault-pki, step-ca or aws-pca, how long a CA the issuer stops publishing stays in Omega's served bundle, so SVIDs it signed keep verifying for peers through a rotation (never past the CA's expiry), e.g. 24h. Off by default: Omega cannot tell a rotation from a revocation, so a CA kept this way stays trusted even if the issuer withdrew it because it was compromised, until --upstream-ca-distrust drops it.")
+		cmd.Flags().StringVar(&upstreamCADistrustFile, "upstream-ca-distrust", "",
+			"with --ca-backend=vault-pki, step-ca or aws-pca, a file of SHA-256 fingerprints (hex, one per line, '#' comments) of CAs never to keep after the issuer stops publishing them. Re-read on SIGHUP, so a CA kept from a rotation can be dropped at once, without a restart, after a compromise.")
+		cmd.Flags().StringArrayVar(&joinTokenPrefixes, "join-token-id-prefix", nil,
+			"SPIFFE ID prefix, ending in '/', that join tokens may give an identity under (repeatable), e.g. spiffe://omega.local/nodes/. Under --require-auth POST /v1/join-tokens is refused until one is set. A --domain-root-admin or --ui-proxy ID is refused whatever the prefix. See docs/join-token.md.")
+	}
+	// Root admins administer domains on the policy role and create join
+	// tokens on the identity role.
+	cmd.Flags().StringArrayVar(&domainRootAdmins, "domain-root-admin", nil,
+		"SPIFFE ID allowed to create top-level domains and administer every domain (repeatable). Enforced only with --require-auth; below the top level, a domain's own admins (set at creation or through POST /v1/domains/{name}/admins) administer it and every domain under it. On `omega server identity` it names who may create join tokens (POST /v1/join-tokens).")
+	if serves(api.RolePolicy) {
+		cmd.Flags().BoolVar(&entityStoreSearch, "authzen-search-entity-store", false,
+			"let the AuthZEN Search APIs resolve the search space from the Cedar entity store (--policy-dir/entities.json) when a request uses the spec's type-only pattern shape. Off by default: the entity store then bounds what is findable, so an identity it does not declare is invisible to enumeration. With this off, Search requires an explicit candidate list.")
+		cmd.Flags().StringArrayVar(&scimIDPs, "scim-idp", nil,
+			"let an identity provider provision users and groups over SCIM 2.0 at /scim/v2/<name>/ (repeatable), as 'name=<name>,domain=<domain>,token-file=<path>[,template=<spiffe-id-template>]'. The provider authenticates with the bearer token in token-file, its groups are created in domain, and each user's memberships go to the SPIFFE ID the template gives ({idp}, {externalId}, {userName}; default spiffe://<trust-domain>/humans/{idp}/{externalId}).")
+		cmd.Flags().StringVar(&bundleSigningKeyFile, "policy-bundle-signing-key", "",
+			"ECDSA P-256 private key (PEM) that signs every policy bundle served to node agents, so they can verify it with --policy-bundle-key independently of TLS. Every replica must use the same key.")
+		cmd.Flags().StringArrayVar(&decisionRecorders, "decision-recorder", nil,
+			"SPIFFE ID, or a prefix ending in '/', allowed to read GET /v1/policy/bundle and record decisions through POST /v1/audit/decisions (repeatable): the node agents running --local-pdp-addr. Needs --require-auth; with none set both endpoints refuse every caller.")
+	}
+	// A UI proxy signs people in through the identity role and acts for
+	// them on the policy API, so it needs both in one process.
+	if role == api.RoleAll {
+		cmd.Flags().StringArrayVar(&uiProxies, "ui-proxy", nil,
+			"SPIFFE ID of a web UI server trusted to act for a signed-in person (repeatable). When such a caller presents a person's JWT-SVID from POST /v1/oidc/exchange in the "+api.UserTokenHeader+" header, the policy API (/v1/policies) authorizes and audits the request as that person, recording the proxy as via. Needs --require-auth and --oidc-idp; a proxy may not also be a --domain-root-admin. See ADR 0023.")
+		cmd.Flags().StringVar(&uiProxyAudience, "ui-proxy-audience", api.DefaultUIProxyAudience,
+			"with --ui-proxy, the audience a person's JWT-SVID must carry, and nothing else: the UI asks for it at POST /v1/oidc/exchange.")
+		cmd.Flags().DurationVar(&uiProxyMaxTokenTTL, "ui-proxy-max-token-ttl", api.DefaultUIProxyMaxTokenTTL,
+			"with --ui-proxy, the longest lifetime (exp - iat) a person's JWT-SVID may have. A longer one is refused, so a stolen token is short-lived.")
+	}
+
 	return cmd
+}
+
+// loadPolicyDir loads dir into pdp. On `omega server identity`, which has
+// no domain tree and no groups, it refuses a policy set that names a
+// Domain or Group entity: such a rule would match nothing, and a forbid
+// on a domain would be skipped without a word. A refused set never
+// replaces the one in force.
+func loadPolicyDir(pdp *policy.Engine, dir string, role api.Role) error {
+	if role == api.RoleIdentity {
+		refs, err := pdp.LoadDirWithout(dir)
+		if err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			return fmt.Errorf("%s name a Domain or Group entity, which `omega server identity` cannot evaluate: it has no domain tree or groups, so such a rule matches nothing. Name SPIFFE IDs instead, or run the combined `omega server` (see docs/server-roles.md)", strings.Join(refs, ", "))
+		}
+		return nil
+	}
+	return pdp.LoadDir(dir)
 }
 
 // parseJoinTokenPrefixes checks --join-token-id-prefix: each must be a

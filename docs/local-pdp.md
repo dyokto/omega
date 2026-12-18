@@ -57,6 +57,7 @@ flowchart TD
 | --- | --- | --- |
 | `--local-pdp-addr` | off | Address to serve `POST /access/v1/evaluation` and `GET /healthz` on, e.g. `127.0.0.1:8181` |
 | `--policy-sync-interval` | `10s` | How often the bundle is re-fetched |
+| `--policy-server` | `--server` | Where the bundle comes from and decisions go, when the control plane runs `omega server policy` apart from the issuer ([server-roles.md](server-roles.md)) |
 | `--policy-max-age` | `1m` | How long the node keeps deciding without a successful sync |
 | `--decision-buffer` | `10000` | Decisions that may wait to be recorded before the PDP refuses |
 | `--server-ca`, `--client-cert`, `--client-key` | none | TLS to the control plane. The local PDP needs an `https` `--server`, `--server-ca`, and a client certificate (the agent's SVID), re-read when the files change. The SVID's trust domain is the only one the PDP loads a bundle for |

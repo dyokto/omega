@@ -62,7 +62,7 @@ Cedar joined the CNCF Sandbox on 2025-10-08 and runs in production at Cloudflare
 
 Already running SPIRE? [examples/spire-authz](examples/spire-authz/) keeps SPIRE as the issuer and adds Omega's authorization, SCIM-provisioned people, node-local decisions and audit on top, end to end in one `make demo`.
 
-One binary runs every role: `omega server`, `omega agent`, `omega operator`, and the CLI (`omega domain`, `omega group`, `omega policy`, `omega svid`, `omega ca`, `omega audit`).
+One binary runs every role: `omega server`, `omega agent`, `omega operator`, and the CLI (`omega domain`, `omega group`, `omega policy`, `omega svid`, `omega ca`, `omega audit`). The server can also run as two: `omega server identity` for issuance and `omega server policy` for decisions ([server-roles.md](docs/server-roles.md)).
 
 ## Three subjects, one model
 

@@ -23,6 +23,8 @@ sequenceDiagram
 
 ## Creating a token
 
+Join tokens are part of the identity role. When the server runs as two roles ([server-roles.md](server-roles.md)), point `omega join-token create` and the agent's `--server` at `omega server identity`, and give `--domain-root-admin` and `--join-token-id-prefix` to that role.
+
 ```bash
 omega join-token create --server https://cp:8080 --server-ca ca.pem \
   --client-cert root.pem --client-key root.key \

@@ -50,6 +50,7 @@ func tracer() trace.Tracer {
 var errIssuanceDisabledUpstream = errors.New("issuance disabled: omega is in spire-upstream identity mode; obtain SVIDs from the upstream SPIFFE issuer")
 
 type Server struct {
+	role                  Role
 	store                 *storage.Store
 	ca                    identity.Source
 	policy                *policy.Engine
@@ -101,12 +102,48 @@ func (s *Server) WithEntityStoreSearch(v bool) *Server {
 	return s
 }
 
+// Role selects which half of the API a server answers. The combined
+// `omega server` answers both; `omega server identity` and `omega server
+// policy` answer one each (ADR 0028).
+type Role uint8
+
+const (
+	// RoleIdentity is SVID and token issuance, the trust and federation
+	// bundles, and the discovery documents that point at them.
+	RoleIdentity Role = 1 << iota
+	// RolePolicy is the domain tree, groups, SCIM, the policy store, the
+	// AuthZEN PDP and the policy bundle for node agents.
+	RolePolicy
+	// RoleAll is both, the combined `omega server`.
+	RoleAll = RoleIdentity | RolePolicy
+)
+
+// String names the role as its subcommand does.
+func (r Role) String() string {
+	switch r {
+	case RoleIdentity:
+		return "identity"
+	case RolePolicy:
+		return "policy"
+	case RoleAll:
+		return "all"
+	}
+	return fmt.Sprintf("Role(%d)", uint8(r))
+}
+
+// WithRole limits the routes Handler registers to those of role. A
+// route of the other role is not registered at all, so it answers 404.
+func (s *Server) WithRole(role Role) *Server {
+	s.role = role
+	return s
+}
+
 // NewServer takes an issuing Authority for backward compatibility and
 // adapts it to the identity-source seam via identity.AsSource, so an
 // upstream-SPIFFE Source can be wired in later without touching the
 // handlers, which only ever call the embedded Authority method set.
 func NewServer(store *storage.Store, ca identity.Authority, pdp *policy.Engine) *Server {
-	return &Server{store: store, ca: identity.AsSource(ca), policy: pdp, dpopReplay: newDPoPReplayCache(), refusals: newRefusalLimiter(refusalAuditWindow)}
+	return &Server{role: RoleAll, store: store, ca: identity.AsSource(ca), policy: pdp, dpopReplay: newDPoPReplayCache(), refusals: newRefusalLimiter(refusalAuditWindow)}
 }
 
 // WithFederation wires a federation registry into the server. Passing
@@ -245,91 +282,97 @@ func (s *Server) Handler() http.Handler {
 			h(w, r)
 		}
 	}
+	// Both roles keep their own audit chain, so both serve health,
+	// leader state, the audit reads and /metrics.
 	handle("GET /healthz", s.healthz)
 	handle("GET /v1/leader", s.leaderState)
-	handle("POST /v1/domains", gated(s.createDomain))
-	handle("GET /v1/domains", s.listDomains)
-	handle("GET /v1/domains/{name}", s.getDomain)
-	handle("DELETE /v1/domains/{name}", gated(s.deleteDomain))
-	handle("POST /v1/domains/{name}/admins", gated(s.addDomainAdmin))
-	handle("DELETE /v1/domains/{name}/admins", gated(s.removeDomainAdmin))
-	handle("GET /v1/domains/{name}/groups", s.listGroups)
-	handle("POST /v1/domains/{name}/groups", gated(s.createGroup))
-	handle("GET /v1/domains/{name}/groups/{group}", s.getGroup)
-	handle("DELETE /v1/domains/{name}/groups/{group}", gated(s.deleteGroup))
-	handle("PUT /v1/domains/{name}/groups/{group}/members", gated(s.putGroupMember))
-	handle("DELETE /v1/domains/{name}/groups/{group}/members", gated(s.removeGroupMember))
-	// SCIM providers authenticate with their own bearer token, not an
-	// SVID, so these routes are leader-gated only.
-	scim := func(h func(http.ResponseWriter, *http.Request, SCIMConfig)) http.HandlerFunc {
-		return leaderOnly(s.scimHandler(h))
-	}
-	handle("GET /scim/v2/{idp}/ServiceProviderConfig", scim(s.scimServiceProviderConfig))
-	handle("GET /scim/v2/{idp}/ResourceTypes", scim(s.scimResourceTypes))
-	handle("GET /scim/v2/{idp}/Schemas", scim(s.scimSchemas))
-	handle("GET /scim/v2/{idp}/Users", scim(s.scimListUsers))
-	handle("POST /scim/v2/{idp}/Users", scim(s.scimCreateUser))
-	handle("GET /scim/v2/{idp}/Users/{id}", scim(s.scimGetUser))
-	handle("PUT /scim/v2/{idp}/Users/{id}", scim(s.scimReplaceUser))
-	handle("PATCH /scim/v2/{idp}/Users/{id}", scim(s.scimPatchUser))
-	handle("DELETE /scim/v2/{idp}/Users/{id}", scim(s.scimDeleteUser))
-	handle("GET /scim/v2/{idp}/Groups", scim(s.scimListGroups))
-	handle("POST /scim/v2/{idp}/Groups", scim(s.scimCreateGroup))
-	handle("GET /scim/v2/{idp}/Groups/{id}", scim(s.scimGetGroup))
-	handle("PUT /scim/v2/{idp}/Groups/{id}", scim(s.scimReplaceGroup))
-	handle("PATCH /scim/v2/{idp}/Groups/{id}", scim(s.scimPatchGroup))
-	handle("DELETE /scim/v2/{idp}/Groups/{id}", scim(s.scimDeleteGroup))
-	handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
-	// The attestation enrollment paths (POST /v1/attest/k8s,
-	// POST /v1/attest/join-token and POST /v1/oidc/exchange) carry their
-	// own platform-rooted, server-issued or external-IdP proof and are
-	// how a workload obtains its *first* SVID, so they
-	// are gated by the leader check only, not by requireSPIFFEAuth -
-	// requiring an Omega client SVID here would break the bootstrap
-	// chicken-and-egg the trust-model design (#83) calls out. They derive
-	// identity from validated input, never a caller-asserted spiffe_id.
-	handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
-	handle("POST /v1/attest/join-token", issuingOnly(leaderOnly(s.attestJoinToken)))
-	// A join token is worth an SVID, so creating one is an issuance-side
-	// write: only a --domain-root-admin may under --require-auth.
-	handle("POST /v1/join-tokens", issuingOnly(gated(s.createJoinToken)))
-	handle("GET /v1/bundle", s.getBundle)
-	handle("GET /v1/spiffe-bundle", s.getSPIFFEBundle)
-	handle("POST /access/v1/evaluation", withRequestID(gated(fresh(s.evaluateAccess))))
-	handle("POST /access/v1/evaluations", withRequestID(gated(fresh(s.evaluateAccessBatch))))
-	handle("POST /access/v1/search/subject", withRequestID(gated(fresh(s.searchSubject))))
-	handle("POST /access/v1/search/resource", withRequestID(gated(fresh(s.searchResource))))
-	handle("POST /access/v1/search/action", withRequestID(gated(fresh(s.searchAction))))
 	// Audit reads expose every decision's subject and full request /
 	// response payload, so when --require-auth is on they are closed to
 	// authenticated callers too. They are NOT leader-gated (reads are
 	// served by followers), hence requireSPIFFEAuth alone, not gated.
 	handle("GET /v1/audit", s.requireSPIFFEAuth(s.listAudit))
 	handle("GET /v1/audit/verify", s.requireSPIFFEAuth(s.verifyAudit))
-	// The bundle carries every policy and group membership, so it needs
-	// the same caller authentication as audit reads; followers serve it.
-	handle("GET /v1/policy/bundle", s.requireSPIFFEAuth(fresh(s.getPolicyBundle)))
-	// Policy reads are served by followers; the text itself is limited
-	// further (mayReadPolicyText). Writes change what every replica
-	// evaluates, so they are leader-gated and audited. These are the only
-	// routes a --ui-proxy may call on a person's behalf.
-	handle("GET /v1/policies", s.requireUserAuth(s.listPolicies))
-	handle("GET /v1/policies/{id}", s.requireUserAuth(s.getPolicy))
-	handle("POST /v1/policies", userGated(s.createPolicy))
-	handle("POST /v1/policies/validate", s.requireUserAuth(s.validatePolicy))
-	handle("PUT /v1/policies/{id}", userGated(s.updatePolicy))
-	handle("DELETE /v1/policies/{id}", userGated(s.deletePolicy))
-	handle("POST /v1/audit/decisions", gated(s.recordDecisions))
-	handle("POST /v1/svid/jwt", issuingOnly(gated(s.issueJWTSVID)))
-	handle("POST /v1/token/exchange", issuingOnly(gated(fresh(s.tokenExchange))))
-	handle("POST /v1/oidc/exchange", issuingOnly(leaderOnly(s.exchangeOIDC)))
-	// Authenticates its own client, so not wrapped in requireSPIFFEAuth.
-	handle("POST /oauth2/token", issuingOnly(leaderOnly(fresh(s.oauthToken))))
-	handle("GET /.well-known/oauth-authorization-server", s.getOAuthASMetadata)
-	handle("GET /v1/jwt/bundle", s.getJWTBundle)
-	handle("GET /v1/federation/bundles", s.getFederationBundles)
-	handle("GET /.well-known/openid-configuration", s.getOIDCDiscovery)
-	handle("GET /.well-known/authzen-configuration", s.getAuthzenDiscovery)
+	if s.role&RolePolicy != 0 {
+		handle("POST /v1/domains", gated(s.createDomain))
+		handle("GET /v1/domains", s.listDomains)
+		handle("GET /v1/domains/{name}", s.getDomain)
+		handle("DELETE /v1/domains/{name}", gated(s.deleteDomain))
+		handle("POST /v1/domains/{name}/admins", gated(s.addDomainAdmin))
+		handle("DELETE /v1/domains/{name}/admins", gated(s.removeDomainAdmin))
+		handle("GET /v1/domains/{name}/groups", s.listGroups)
+		handle("POST /v1/domains/{name}/groups", gated(s.createGroup))
+		handle("GET /v1/domains/{name}/groups/{group}", s.getGroup)
+		handle("DELETE /v1/domains/{name}/groups/{group}", gated(s.deleteGroup))
+		handle("PUT /v1/domains/{name}/groups/{group}/members", gated(s.putGroupMember))
+		handle("DELETE /v1/domains/{name}/groups/{group}/members", gated(s.removeGroupMember))
+		// SCIM providers authenticate with their own bearer token, not an
+		// SVID, so these routes are leader-gated only.
+		scim := func(h func(http.ResponseWriter, *http.Request, SCIMConfig)) http.HandlerFunc {
+			return leaderOnly(s.scimHandler(h))
+		}
+		handle("GET /scim/v2/{idp}/ServiceProviderConfig", scim(s.scimServiceProviderConfig))
+		handle("GET /scim/v2/{idp}/ResourceTypes", scim(s.scimResourceTypes))
+		handle("GET /scim/v2/{idp}/Schemas", scim(s.scimSchemas))
+		handle("GET /scim/v2/{idp}/Users", scim(s.scimListUsers))
+		handle("POST /scim/v2/{idp}/Users", scim(s.scimCreateUser))
+		handle("GET /scim/v2/{idp}/Users/{id}", scim(s.scimGetUser))
+		handle("PUT /scim/v2/{idp}/Users/{id}", scim(s.scimReplaceUser))
+		handle("PATCH /scim/v2/{idp}/Users/{id}", scim(s.scimPatchUser))
+		handle("DELETE /scim/v2/{idp}/Users/{id}", scim(s.scimDeleteUser))
+		handle("GET /scim/v2/{idp}/Groups", scim(s.scimListGroups))
+		handle("POST /scim/v2/{idp}/Groups", scim(s.scimCreateGroup))
+		handle("GET /scim/v2/{idp}/Groups/{id}", scim(s.scimGetGroup))
+		handle("PUT /scim/v2/{idp}/Groups/{id}", scim(s.scimReplaceGroup))
+		handle("PATCH /scim/v2/{idp}/Groups/{id}", scim(s.scimPatchGroup))
+		handle("DELETE /scim/v2/{idp}/Groups/{id}", scim(s.scimDeleteGroup))
+		handle("POST /access/v1/evaluation", withRequestID(gated(fresh(s.evaluateAccess))))
+		handle("POST /access/v1/evaluations", withRequestID(gated(fresh(s.evaluateAccessBatch))))
+		handle("POST /access/v1/search/subject", withRequestID(gated(fresh(s.searchSubject))))
+		handle("POST /access/v1/search/resource", withRequestID(gated(fresh(s.searchResource))))
+		handle("POST /access/v1/search/action", withRequestID(gated(fresh(s.searchAction))))
+		// The bundle carries every policy and group membership, so it needs
+		// the same caller authentication as audit reads; followers serve it.
+		handle("GET /v1/policy/bundle", s.requireSPIFFEAuth(fresh(s.getPolicyBundle)))
+		// Policy reads are served by followers; the text itself is limited
+		// further (mayReadPolicyText). Writes change what every replica
+		// evaluates, so they are leader-gated and audited. These are the only
+		// routes a --ui-proxy may call on a person's behalf.
+		handle("GET /v1/policies", s.requireUserAuth(s.listPolicies))
+		handle("GET /v1/policies/{id}", s.requireUserAuth(s.getPolicy))
+		handle("POST /v1/policies", userGated(s.createPolicy))
+		handle("POST /v1/policies/validate", s.requireUserAuth(s.validatePolicy))
+		handle("PUT /v1/policies/{id}", userGated(s.updatePolicy))
+		handle("DELETE /v1/policies/{id}", userGated(s.deletePolicy))
+		handle("POST /v1/audit/decisions", gated(s.recordDecisions))
+		handle("GET /.well-known/authzen-configuration", s.getAuthzenDiscovery)
+	}
+	if s.role&RoleIdentity != 0 {
+		handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
+		// The attestation enrollment paths (POST /v1/attest/k8s,
+		// POST /v1/attest/join-token and POST /v1/oidc/exchange) carry their
+		// own platform-rooted, server-issued or external-IdP proof and are
+		// how a workload obtains its *first* SVID, so they
+		// are gated by the leader check only, not by requireSPIFFEAuth -
+		// requiring an Omega client SVID here would break the bootstrap
+		// chicken-and-egg the trust-model design (#83) calls out. They derive
+		// identity from validated input, never a caller-asserted spiffe_id.
+		handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
+		handle("POST /v1/attest/join-token", issuingOnly(leaderOnly(s.attestJoinToken)))
+		// A join token is worth an SVID, so creating one is an issuance-side
+		// write: only a --domain-root-admin may under --require-auth.
+		handle("POST /v1/join-tokens", issuingOnly(gated(s.createJoinToken)))
+		handle("GET /v1/bundle", s.getBundle)
+		handle("GET /v1/spiffe-bundle", s.getSPIFFEBundle)
+		handle("POST /v1/svid/jwt", issuingOnly(gated(s.issueJWTSVID)))
+		handle("POST /v1/token/exchange", issuingOnly(gated(fresh(s.tokenExchange))))
+		handle("POST /v1/oidc/exchange", issuingOnly(leaderOnly(s.exchangeOIDC)))
+		// Authenticates its own client, so not wrapped in requireSPIFFEAuth.
+		handle("POST /oauth2/token", issuingOnly(leaderOnly(fresh(s.oauthToken))))
+		handle("GET /.well-known/oauth-authorization-server", s.getOAuthASMetadata)
+		handle("GET /v1/jwt/bundle", s.getJWTBundle)
+		handle("GET /v1/federation/bundles", s.getFederationBundles)
+		handle("GET /.well-known/openid-configuration", s.getOIDCDiscovery)
+	}
 	mux.Handle("GET /metrics", metrics.Handler())
 	return mux
 }
