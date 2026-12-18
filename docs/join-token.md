@@ -45,7 +45,7 @@ omega join-token create --server https://cp:8080 --server-ca ca.pem \
 | Lifetime | `--ttl` (`ttl_seconds`), default 10 minutes as in SPIRE, at most 24 hours. |
 | Use | Once. The row is deleted on redemption, expired or not, as SPIRE does. |
 | Storage | The server keeps the SHA-256 of the token (`id`), never the token. With `--audit-hmac-key-file` each row is MAC'd, and a row that does not verify is refused. Without it rows are not authenticated, so anyone who can write the database can add a token for any identity, as they can forge the unkeyed audit chain; a server restarted without the key also accepts rows that were MAC'd. |
-| Audit | `join_token.create` (`ok` in the same transaction as the row, or `deny`). A redemption spends the token and writes its `attest.join_token` `ok` row in one transaction; `error` follows if issuance then fails. Refusals (an unknown or expired token, a stored row that fails its MAC check, an identity no longer allowed) are recorded as `deny` at most once a minute for each kind, with the number in between as `suppressed`, because the route needs no client certificate. The server also logs every row that fails its MAC check. |
+| Audit | `join_token.create` (`ok` in the same transaction as the row, or `deny`). A redemption spends the token and writes its `attest.join_token` `ok` row in one transaction; `error` follows if issuance then fails. Refusals (an unknown or expired token, a stored row that fails its MAC check, an identity no longer allowed) are recorded as `deny` at most once a minute for each kind, with the number in between as `suppressed`, because the route needs no client certificate. The server also logs every row that fails its MAC check. Expired rows are deleted without an audit row, both on a redemption attempt and when the next token is created, so a `join_token.create` with no matching `attest.join_token` `ok` is a token that was never redeemed: it expired, or is still live until its `expires_at`. |
 
 ## Running the agent
 
@@ -58,7 +58,7 @@ omega agent --server https://cp:8080 --server-ca ca.pem \
 `--join-token` takes the token on the command line instead.
 
 - `--join-token` needs an https `--server` and both `--client-cert` and `--client-key`: they are where the agent writes the SVID, mode `0600`, and where it reads it back.
-- If those files already hold an SVID valid for at least another minute, the agent uses it and does not send the token. A restart within the SVID's lifetime therefore needs no new token.
+- If those files already hold an SVID valid for at least another minute that chains to the control plane's bundle (`GET /v1/bundle`), the agent uses it and does not send the token. An SVID from another CA or trust domain is replaced by redeeming the token. A restart within the SVID's lifetime therefore needs no new token.
 - Flags are checked before the token is sent, so a mistake in, say, the local PDP flags does not spend it.
 - A new SVID is written key first, then certificate, each replaced atomically, with the old key kept as `<key>.prev` until the certificate is in place. If the agent stops in between, the next start puts the old key back.
 - The agent renews halfway through each SVID's validity through `POST /v1/svid`, which under `--require-auth` lets a caller renew only its own identity. A failed renewal is retried every ten seconds. If the agent is down past the SVID's expiry, it needs a new token.
