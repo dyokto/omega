@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,9 @@ func newFakeCP(t *testing.T, lifetime time.Duration) (*fakeCP, *httptest.Server)
 		}
 		f.renewals++
 		f.issue(w, req.CSR)
+	})
+	mux.HandleFunc("GET /v1/bundle", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.ca.Raw}))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -301,5 +305,40 @@ func TestRedeemReportsWriteFailures(t *testing.T) {
 				t.Fatal("want an error")
 			}
 		})
+	}
+}
+
+func TestTrusted(t *testing.T) {
+	f, srv := newFakeCP(t, time.Hour)
+	certFile, keyFile := files(t)
+	leaf, err := enroll.Redeem(t.Context(), srv.Client(), srv.URL, f.token, certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enroll.Trusted(t.Context(), srv.Client(), srv.URL, certFile, leaf); err != nil {
+		t.Fatalf("own SVID: %v", err)
+	}
+	// Another control plane, with its own CA, does not trust it.
+	_, other := newFakeCP(t, time.Hour)
+	if err := enroll.Trusted(t.Context(), other.Client(), other.URL, certFile, leaf); !errors.Is(err, enroll.ErrUntrusted) {
+		t.Fatalf("foreign CA: %v", err)
+	}
+	// Failing to fetch the bundle is not the same as an untrusted SVID.
+	for name, body := range map[string]string{"404": "", "no certificates": "not pem"} {
+		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if body == "" {
+				http.NotFound(w, nil)
+				return
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		err := enroll.Trusted(t.Context(), bad.Client(), bad.URL, certFile, leaf)
+		bad.Close()
+		if err == nil || errors.Is(err, enroll.ErrUntrusted) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := enroll.Trusted(t.Context(), srv.Client(), srv.URL, filepath.Join(t.TempDir(), "missing.pem"), leaf); err == nil {
+		t.Fatal("a missing cert file must fail")
 	}
 }

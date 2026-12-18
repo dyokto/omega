@@ -135,6 +135,27 @@ func TestJoinTokenEnrolment(t *testing.T) {
 	if _, err := enroll.Renew(t.Context(), &http.Client{Transport: rt}, srv.URL, root, certFile, keyFile); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("the agent SVID must not mint another identity: %v", err)
 	}
+
+	// An unexpired SVID from another CA does not stand in for the token.
+	other, err := identity.LoadOrCreate(filepath.Join(dir, "other-ca"), "other.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := t.TempDir()
+	foreignCert, foreignKey := writeSVID(t, other, "spiffe://other.example/nodes/n1", foreignDir)
+	if out, err = create(rootCert, rootKey, "--spiffe-id", node); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(out), &tok); err != nil {
+		t.Fatal(err)
+	}
+	got, err := enrollAgent(t.Context(), srv.URL, serverCA, foreignCert, foreignKey, tok.Token)
+	if err != nil {
+		t.Fatalf("enrol over a foreign SVID: %v", err)
+	}
+	if got.URIs[0].String() != node {
+		t.Fatalf("kept the foreign SVID %v instead of redeeming the token", got.URIs)
+	}
 }
 
 // writeSVID issues id from ca and writes the pair under dir.

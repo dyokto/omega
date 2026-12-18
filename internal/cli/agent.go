@@ -237,7 +237,7 @@ the control plane, by redeeming a single-use token from
 	cmd.Flags().StringVar(&clientCert, "client-cert", "", "PEM client certificate (an X.509-SVID) the agent presents to the control plane; needed when the server runs with --require-auth")
 	cmd.Flags().StringVar(&clientKey, "client-key", "", "PEM private key for --client-cert")
 	cmd.Flags().StringVar(&joinTokenFile, "join-token-file", "", "file holding the join token, instead of --join-token, which shows the token in the process list until it is redeemed")
-	cmd.Flags().StringVar(&joinToken, "join-token", "", "a join token from 'omega join-token create': redeemed once for the agent's own SVID, which is written to --client-cert and --client-key and renewed there. Ignored while those files hold an unexpired SVID.")
+	cmd.Flags().StringVar(&joinToken, "join-token", "", "a join token from 'omega join-token create': redeemed once for the agent's own SVID, which is written to --client-cert and --client-key and renewed there. Ignored while those files hold an unexpired SVID that chains to the control plane's bundle.")
 	cmd.Flags().StringVar(&pdpAddr, "local-pdp-addr", "", "serve an AuthZEN evaluation endpoint on this address (e.g. 127.0.0.1:8181), deciding locally from the control plane's policy bundle and shipping every decision to its audit chain. Empty disables it.")
 	cmd.Flags().DurationVar(&pdpSync, "policy-sync-interval", 10*time.Second, "how often the local PDP re-fetches the policy bundle")
 	cmd.Flags().DurationVar(&pdpMaxAge, "policy-max-age", time.Minute, "the local PDP refuses to decide (503) when its last successful bundle sync is older than this")
@@ -339,15 +339,25 @@ func enrollAgent(ctx context.Context, serverURL, serverCA, certFile, keyFile, to
 	if u, err := url.Parse(serverURL); err != nil || u.Scheme != "https" {
 		return nil, errors.New("--join-token needs an https --server: the token is a bearer credential")
 	}
-	if leaf, err := enroll.Load(certFile, keyFile, time.Now()); err == nil {
-		fmt.Fprintf(os.Stderr, "omega agent: using the SVID in --client-cert (%s, expires %s); --join-token is not redeemed\n", leaf.URIs[0], leaf.NotAfter.Format(time.RFC3339))
-		return leaf, nil
-	}
 	rt, err := controlPlaneTransport(serverURL, serverCA, "", "")
 	if err != nil {
 		return nil, err
 	}
-	leaf, err := enroll.Redeem(ctx, &http.Client{Transport: rt, Timeout: 10 * time.Second}, strings.TrimRight(serverURL, "/"), token, certFile, keyFile)
+	client := &http.Client{Transport: rt, Timeout: 10 * time.Second}
+	base := strings.TrimRight(serverURL, "/")
+	if leaf, err := enroll.Load(certFile, keyFile, time.Now()); err == nil {
+		err := enroll.Trusted(ctx, client, base, certFile, leaf)
+		switch {
+		case errors.Is(err, enroll.ErrUntrusted):
+			fmt.Fprintf(os.Stderr, "omega agent: not using the SVID in --client-cert: %v; redeeming --join-token\n", err)
+		case err != nil:
+			return nil, fmt.Errorf("--join-token: %w", err)
+		default:
+			fmt.Fprintf(os.Stderr, "omega agent: using the SVID in --client-cert (%s, expires %s); --join-token is not redeemed\n", leaf.URIs[0], leaf.NotAfter.Format(time.RFC3339))
+			return leaf, nil
+		}
+	}
+	leaf, err := enroll.Redeem(ctx, client, base, token, certFile, keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("--join-token: %w", err)
 	}

@@ -7,7 +7,8 @@
 // change. From then on it renews the SVID through POST /v1/svid,
 // authenticated by the SVID it holds, so the token is never needed
 // again while the agent keeps it fresh. On restart an unexpired SVID in
-// the files is used as it is and the token is ignored.
+// the files that chains to the control plane's bundle is used and the
+// token is ignored.
 package enroll
 
 import (
@@ -71,6 +72,56 @@ func Load(certFile, keyFile string, now time.Time) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("%s is not an X.509-SVID: it has %d URI SANs", certFile, len(leaf.URIs))
 	}
 	return leaf, nil
+}
+
+// ErrUntrusted is returned by Trusted when the SVID does not chain to
+// the control plane's bundle, as opposed to the bundle not being
+// fetched.
+var ErrUntrusted = errors.New("the SVID does not chain to the control plane's trust bundle")
+
+// Trusted checks that the SVID in certFile, as Load returned it, chains
+// to the control plane's current X.509 bundle (GET /v1/bundle), so a
+// certificate from another trust domain or an older CA is not used in
+// place of the join token. client needs no client certificate.
+func Trusted(ctx context.Context, client *http.Client, serverURL, certFile string, leaf *x509.Certificate) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/v1/bundle", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch the trust bundle: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch the trust bundle: control plane %d", resp.StatusCode)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(body) {
+		return errors.New("the control plane's trust bundle holds no certificates")
+	}
+	// #nosec G304 -- operator-supplied --client-cert path.
+	chainPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return err
+	}
+	inter := x509.NewCertPool()
+	for rest := chainPEM; ; {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		if c, err := x509.ParseCertificate(block.Bytes); err == nil && !c.Equal(leaf) {
+			inter.AddCert(c)
+		}
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		return fmt.Errorf("%s: %w: %w", certFile, ErrUntrusted, err)
+	}
+	return nil
 }
 
 // Redeem spends token at the control plane and writes the SVID it is
