@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -264,7 +265,9 @@ func (l *refusalLimiter) allow(caller string, now time.Time) (bool, int) {
 func (s *Server) auditLimited(ctx context.Context, key string, ev storage.AuditEvent, payload map[string]any) {
 	ok, suppressed := s.refusals.allow(key, time.Now())
 	if !ok {
-		slog.Debug("refusal audit suppressed", "kind", ev.Kind, "key", key)
+		// The chain keeps one row per window, so the log is the only
+		// place a suppressed attempt and its error show up.
+		slog.Warn("refusal not audited (rate-limited)", "kind", ev.Kind, "key", strings.ReplaceAll(key, "\x00", " "), "payload", payload)
 		return
 	}
 	if suppressed > 0 {
