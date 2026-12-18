@@ -224,14 +224,35 @@ func (s *Server) authorizeAdminGrant(w http.ResponseWriter, r *http.Request, kin
 		if !s.inAgentScope(a) {
 			continue
 		}
-		s.audit(r.Context(), storage.AuditEvent{
-			Kind: kind, Actor: caller, Subject: domain, Decision: "deny",
-			Payload: mustJSON(map[string]string{"principal": a, "reason": "principal is in an --agent-scope"}),
-		})
+		s.auditGrantRefusal(r, kind, caller, domain, a)
 		writeErr(w, http.StatusForbidden, fmt.Errorf("%q is in an --agent-scope: only a --domain-root-admin may make it a domain admin, since agents are then refused its SVID", a))
 		return false
 	}
 	return true
+}
+
+// auditGrantRefusal records a refused admin grant like an issuance
+// refusal: in the chain, at most once per refusalAuditWindow for each
+// caller, route and principal, with a count of the ones in between, and
+// retried on the next refusal when the row could not be written.
+func (s *Server) auditGrantRefusal(r *http.Request, kind, caller, domain, principal string) {
+	key := caller + "\x00grant\x00" + kind + "\x00" + principal
+	ok, suppressed := s.refusals.allow(key, time.Now())
+	if !ok {
+		slog.Debug("admin grant refusal suppressed", "caller", caller, "domain", domain, "principal", principal)
+		return
+	}
+	payload := map[string]any{"principal": principal, "reason": "principal is in an --agent-scope"}
+	if suppressed > 0 {
+		payload["suppressed"] = suppressed
+	}
+	if err := s.appendAudit(r.Context(), storage.AuditEvent{
+		Kind: kind, Actor: caller, Subject: domain, Decision: "deny",
+		Payload: mustJSON(payload),
+	}); err != nil {
+		slog.Warn("admin grant refusal not audited; retrying on the next one", "caller", caller, "principal", principal, "err", err)
+		s.refusals.unrecorded(key, suppressed+1, !errors.Is(err, storage.ErrNotLeader))
+	}
 }
 
 // auditIssuanceRefusal records a refused issuance with the caller as
@@ -271,6 +292,24 @@ func (s *Server) auditIssuance(w http.ResponseWriter, r *http.Request, scope str
 	if scope == "" {
 		s.audit(r.Context(), ev)
 		return true
+	}
+	// A root admin may have made the ID a domain admin since
+	// agentScopeFor looked, so look again now that the SVID is signed and
+	// before it leaves. A grant that commits after this is a grant after
+	// issuance: the SVID stays valid until it expires (ADR 0003).
+	if s.beforeScopedReturn != nil {
+		s.beforeScopedReturn()
+	}
+	admin, err := s.store.IsDomainAdmin(r.Context(), ev.Subject)
+	if err != nil || admin {
+		ref := refuseIssuance(http.StatusForbidden, "privileged",
+			"agent %q may not obtain %q: it administers a domain", ev.Actor, ev.Subject)
+		if err != nil {
+			ref = refuseIssuance(http.StatusInternalServerError, "error", "check domain admins: %v", err)
+		}
+		s.auditIssuanceRefusal(r, ev.Kind, ev.Actor, ev.Subject, ref)
+		writeErr(w, ref.status, ref.err)
+		return false
 	}
 	if err := s.appendAudit(r.Context(), ev); err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("audit: %w; the SVID was not issued", err))

@@ -150,3 +150,9 @@ func (s *Server) FailAuditOkForTest(kind string) {
 		return nil
 	}
 }
+
+// BeforeScopedReturnForTest runs fn after an agent's SVID is signed and
+// before the last domain-admin check, to race a grant against issuance.
+func (s *Server) BeforeScopedReturnForTest(fn func()) {
+	s.beforeScopedReturn = fn
+}

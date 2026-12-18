@@ -72,6 +72,9 @@ type Server struct {
 	bundleSigningKey      *ecdsa.PrivateKey
 	// auditFault, set only by tests, makes appendAudit fail.
 	auditFault func(storage.AuditEvent) error
+	// beforeScopedReturn, set only by tests, runs between signing an
+	// agent's SVID and the last domain-admin check before it is returned.
+	beforeScopedReturn func()
 	// refreshFault, set only by tests, makes RefreshDirectory fail.
 	refreshFault func() error
 	// scimFault, set only by tests, fails a SCIM change before commit.

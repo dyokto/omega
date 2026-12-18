@@ -384,3 +384,80 @@ func TestAgentScope_PrivilegedProbesAuditedPerID(t *testing.T) {
 		t.Fatalf("deny rows by subject: %v", rows)
 	}
 }
+
+// A grant that commits between the request-time check and the end of
+// signing still keeps the SVID from the agent.
+func TestAgentScope_GrantRacingIssuance(t *testing.T) {
+	var store *storage.Store
+	e := newScopeServerWith(t, nodeScope, func(s *api.Server) {
+		s.BeforeScopedReturnForTest(func() {
+			if _, err := store.AddDomainAdmin(context.Background(), "teamb", scopeWebload); err != nil {
+				t.Errorf("grant: %v", err)
+			}
+		})
+	})
+	store = e.store
+	if _, err := store.CreateDomain(context.Background(), storage.Domain{Name: "teamb", Admins: []string{scopeRoot}}); err != nil {
+		t.Fatalf("create domain: %v", err)
+	}
+	agent := e.as(t, scopeAgent)
+	if code, body := e.x509(t, agent, scopeWebload); code != http.StatusForbidden || strings.Contains(body, "BEGIN CERTIFICATE") {
+		t.Fatalf("x509 after a racing grant: %d %s", code, body)
+	}
+	if code, body := e.jwt(t, agent, scopeWebload); code != http.StatusForbidden || strings.Contains(body, "token") {
+		t.Fatalf("jwt after a racing grant: %d %s", code, body)
+	}
+	denied := map[string]bool{}
+	for _, ev := range e.audit(t) {
+		if ev.Subject != scopeWebload {
+			continue
+		}
+		if ev.Decision == "ok" {
+			t.Fatalf("issuance audited as ok: %+v", ev)
+		}
+		if ev.Actor == scopeAgent && strings.Contains(string(ev.Payload), `"privileged"`) {
+			denied[ev.Kind] = true
+		}
+	}
+	if !denied["svid.issue.x509"] || !denied["svid.issue.jwt"] {
+		t.Fatalf("racing refusals not audited: %v", denied)
+	}
+}
+
+// A refused grant whose row could not be written is recorded with the
+// next refusal, which counts it.
+func TestAgentScope_GrantRefusalAuditRetried(t *testing.T) {
+	var srv *api.Server
+	e := newScopeServerWith(t, nodeScope, func(s *api.Server) { srv = s })
+	const teamAdmin = "spiffe://omega.local/teams/b/admin"
+	if _, err := e.store.CreateDomain(context.Background(), storage.Domain{Name: "teamb", Admins: []string{teamAdmin}}); err != nil {
+		t.Fatalf("create domain: %v", err)
+	}
+	team := e.as(t, teamAdmin)
+	grant := func() int {
+		t.Helper()
+		resp, err := team.Post(e.srv.URL+"/v1/domains/teamb/admins", "application/json", strings.NewReader(`{"principal":"`+scopeWebload+`"}`))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	srv.FailAuditForTest("domain.admin.add")
+	if code := grant(); code != http.StatusForbidden {
+		t.Fatalf("grant with the audit down: %d", code)
+	}
+	srv.FailAuditForTest("none")
+	if code := grant(); code != http.StatusForbidden {
+		t.Fatalf("grant: %d", code)
+	}
+	var rows []storage.AuditEvent
+	for _, ev := range e.audit(t) {
+		if ev.Kind == "domain.admin.add" && ev.Decision == "deny" {
+			rows = append(rows, ev)
+		}
+	}
+	if len(rows) != 1 || !strings.Contains(string(rows[0].Payload), `"suppressed":1`) {
+		t.Fatalf("want one deny row counting the unrecorded one: %+v", rows)
+	}
+}
