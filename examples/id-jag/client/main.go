@@ -5,6 +5,9 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +18,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
@@ -33,8 +39,23 @@ func main() {
 		clientSecret = flag.String("client-secret", "demo-secret", "the agent's client secret at the IdP")
 		password     = flag.String("password", "", "sign in with this password through the IdP's password grant instead of the stand-in /login")
 		connectorID  = flag.String("connector-id", "", "connector_id to send with the token exchange (Dex)")
+		signingKey   = flag.String("signing-key", "", "authenticate to omega with private_key_jwt as --client-id, signed by this private JWK, instead of a JWT-SVID (a client registered with --id-jag-client)")
+		genKey       = flag.String("gen-key", "", "write a new P-256 key to <path>.jwk and its public JWKS to <path>.jwks.json, then exit")
 	)
 	flag.Parse()
+
+	if *genKey != "" {
+		writeKey(*genKey)
+		return
+	}
+	// The agent's credential at omega: its JWT-SVID, or for a registered
+	// client a private_key_jwt assertion.
+	agentAuth := func() clientAuth {
+		if *signingKey != "" {
+			return clientAuth{clientAssertionTypeJWTBearer, privateKeyJWT(*signingKey, *clientID, *omegaIssuer)}
+		}
+		return clientAuth{clientAssertionTypeSPIFFE, clientAssertion(*omegaURL, *agent, *omegaIssuer)}
+	}
 
 	var idToken string
 	if *password == "" {
@@ -71,8 +92,12 @@ func main() {
 	jag := mustField(jagResp, "access_token")
 	fmt.Printf("   issued_token_type=%v\n", jagResp["issued_token_type"])
 
-	step("3. agent presents the ID-JAG to omega, authenticated by its JWT-SVID")
-	tokResp := postForm(*omegaURL+"/oauth2/token", grantForm(jag, clientAssertion(*omegaURL, *agent, *omegaIssuer)), http.StatusOK)
+	how := "its JWT-SVID"
+	if *signingKey != "" {
+		how = "private_key_jwt as " + *clientID
+	}
+	step("3. agent presents the ID-JAG to omega, authenticated by " + how)
+	tokResp := postForm(*omegaURL+"/oauth2/token", grantForm(jag, agentAuth()), http.StatusOK)
 	accessToken := mustField(tokResp, "access_token")
 	fmt.Printf("   spiffe_id=%v client_id=%v delegation_chain=%v scope=%v\n", tokResp["spiffe_id"], tokResp["client_id"], tokResp["delegation_chain"], tokResp["scope"])
 
@@ -91,20 +116,73 @@ func main() {
 	fmt.Printf("   tool response: %s", body)
 
 	step("5. negative: the raw ID token is not accepted as a grant")
-	expectError(postForm(*omegaURL+"/oauth2/token", grantForm(idToken, clientAssertion(*omegaURL, *agent, *omegaIssuer)), http.StatusBadRequest), "invalid_grant")
+	expectError(postForm(*omegaURL+"/oauth2/token", grantForm(idToken, agentAuth()), http.StatusBadRequest), "invalid_grant")
 
 	step("6. negative: another agent cannot redeem this agent's ID-JAG")
-	expectError(postForm(*omegaURL+"/oauth2/token", grantForm(jag, clientAssertion(*omegaURL, *otherAgent, *omegaIssuer)), http.StatusBadRequest), "invalid_grant")
+	expectError(postForm(*omegaURL+"/oauth2/token", grantForm(jag, clientAuth{clientAssertionTypeSPIFFE, clientAssertion(*omegaURL, *otherAgent, *omegaIssuer)}), http.StatusBadRequest), "invalid_grant")
 
 	fmt.Println("\nOK")
 }
 
-func grantForm(assertion, clientAssertion string) url.Values {
+const (
+	clientAssertionTypeSPIFFE    = "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe"
+	clientAssertionTypeJWTBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" // #nosec G101 -- URN, not a credential
+)
+
+// clientAuth is the agent's client authentication at omega.
+type clientAuth struct{ assertionType, assertion string }
+
+func grantForm(assertion string, auth clientAuth) url.Values {
 	return url.Values{
 		"grant_type":            {"urn:ietf:params:oauth:grant-type:jwt-bearer"},
 		"assertion":             {assertion},
-		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-spiffe"},
-		"client_assertion":      {clientAssertion},
+		"client_assertion_type": {auth.assertionType},
+		"client_assertion":      {auth.assertion},
+	}
+}
+
+// privateKeyJWT signs an RFC 7523 §2.2 client assertion for clientID.
+func privateKeyJWT(keyFile, clientID, aud string) string {
+	raw, err := os.ReadFile(keyFile) // #nosec G304 -- demo key path from a flag
+	if err != nil {
+		log.Fatalf("signing key: %v", err)
+	}
+	var key jose.JSONWebKey
+	if err := json.Unmarshal(raw, &key); err != nil {
+		log.Fatalf("signing key: %v", err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, nil)
+	if err != nil {
+		log.Fatalf("signer: %v", err)
+	}
+	now := time.Now()
+	tok, err := jwt.Signed(signer).Claims(jwt.Claims{
+		Issuer: clientID, Subject: clientID, Audience: jwt.Audience{aud},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(time.Minute)),
+		ID: fmt.Sprintf("%d", now.UnixNano()),
+	}).Serialize()
+	if err != nil {
+		log.Fatalf("client assertion: %v", err)
+	}
+	return tok
+}
+
+// writeKey creates the key pair a registered client signs with: the
+// private JWK for the client and the public JWKS for --id-jag-client.
+func writeKey(path string) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		log.Fatalf("keygen: %v", err)
+	}
+	priv := jose.JSONWebKey{Key: k, KeyID: "demo-1", Algorithm: string(jose.ES256), Use: "sig"}
+	for name, v := range map[string]any{path + ".jwk": priv, path + ".jwks.json": jose.JSONWebKeySet{Keys: []jose.JSONWebKey{priv.Public()}}} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			log.Fatalf("keygen: %v", err)
+		}
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			log.Fatalf("keygen: %v", err)
+		}
 	}
 }
 

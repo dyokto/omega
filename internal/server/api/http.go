@@ -64,6 +64,7 @@ type Server struct {
 	idJAGMaxAssertionTTL  time.Duration
 	idJAGMTLS             bool
 	idJAGJWT              bool
+	idJAGClients          map[string]IDJAGRegisteredClient
 	dpopReplay            *replayCache
 	clientAssertionReplay *replayCache
 	domains               domainState

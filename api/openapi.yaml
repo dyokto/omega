@@ -2047,7 +2047,7 @@ components:
           description: The user (`sub`).
         client_id:
           type: string
-          description: The client (`act.sub`).
+          description: The client. For a SPIFFE client it is `act.sub`. For a client registered with `--id-jag-client` it is the registered client_id, which the client knows itself by, while the token's `client_id` claim and `act.sub` are the bound SPIFFE ID.
         delegation_chain:
           type: array
           items:
@@ -2089,9 +2089,14 @@ components:
           type: array
           items:
             type: string
-            enum: [spiffe_x509, spiffe_jwt]
+            enum: [spiffe_x509, spiffe_jwt, private_key_jwt]
         dpop_signing_alg_values_supported:
           type: array
+          items:
+            type: string
+        token_endpoint_auth_signing_alg_values_supported:
+          type: array
+          description: Present when private_key_jwt is listed.
           items:
             type: string
 
