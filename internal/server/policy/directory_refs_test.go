@@ -11,15 +11,20 @@ import (
 
 func TestDirectoryReferences(t *testing.T) {
 	sources := map[string]string{
-		"domain.cedar":  `forbid(principal in Domain::"media", action == Action::"token.exchange", resource);`,
-		"group.cedar":   `permit(principal in Group :: "media:oncall", action, resource);`,
-		"spaced.cedar":  "forbid(principal,action,resource) when { principal in Domain\n::\"x\" };",
-		"spiffe.cedar":  `permit(principal == Spiffe::"spiffe://omega.local/Domain::x", action, resource);`,
-		"comment.cedar": "// a Group::\"x\" rule used to live here\npermit(principal, action, resource);",
-		"suffix.cedar":  `permit(principal is MyGroup, action, resource);`,
+		"domain.cedar":   `forbid(principal in Domain::"media", action == Action::"token.exchange", resource);`,
+		"group.cedar":    `permit(principal in Group :: "media:oncall", action, resource);`,
+		"spaced.cedar":   "forbid(principal,action,resource) when { principal in Domain\n::\"x\" };",
+		"spiffe.cedar":   `permit(principal == Spiffe::"spiffe://omega.local/Domain::x", action, resource);`,
+		"comment.cedar":  "// a Group::\"x\" rule used to live here\npermit(principal, action, resource);",
+		"suffix.cedar":   `permit(principal is MyGroup, action, resource);`,
+		"isgroup.cedar":  `forbid(principal is Group, action == Action::"token.exchange", resource);`,
+		"isdomain.cedar": "forbid(principal, action, resource) when { resource is Domain };",
+		"isin.cedar":     `forbid(principal is Group in Group::"x", action, resource);`,
+		"ns.cedar":       `permit(principal is Acme::Group, action, resource);`,
+		"isgroups.cedar": `permit(principal is Groups, action, resource);`,
 	}
 	got := policy.DirectoryReferences(sources)
-	want := []string{"domain.cedar", "group.cedar", "spaced.cedar"}
+	want := []string{"domain.cedar", "group.cedar", "isdomain.cedar", "isgroup.cedar", "isin.cedar", "spaced.cedar"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("DirectoryReferences() = %v, want %v", got, want)
 	}

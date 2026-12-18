@@ -5,9 +5,30 @@ import (
 	"sort"
 )
 
-// directoryRef matches a Domain or Group entity reference in Cedar code
-// with its strings and comments blanked out.
-var directoryRef = regexp.MustCompile(`(^|[^A-Za-z0-9_:])(` + DomainEntityType + `|` + GroupEntityType + `)\s*::`)
+// Patterns over Cedar code with its strings and comments blanked out:
+// an entity of the Domain or Group type (`Domain::"media"`), and a type
+// test against one (`principal is Group`). A namespaced type such as
+// `Ns::Group` is a different type and is not matched.
+var (
+	directoryRef     = regexp.MustCompile(`(^|[^A-Za-z0-9_:])(` + DomainEntityType + `|` + GroupEntityType + `)\s*::`)
+	directoryTypeRef = regexp.MustCompile(`(^|[^A-Za-z0-9_:])is\s+(` + DomainEntityType + `|` + GroupEntityType + `)([^A-Za-z0-9_]|$)`)
+	namespaceSep     = regexp.MustCompile(`^\s*::`)
+)
+
+// namesDirectoryType reports whether code names the Domain or Group type.
+func namesDirectoryType(code string) bool {
+	if directoryRef.MatchString(code) {
+		return true
+	}
+	for _, m := range directoryTypeRef.FindAllStringSubmatchIndex(code, -1) {
+		// `is Domain::Sub` names a type in the Domain namespace, which
+		// directoryRef has already caught; anything else is the type itself.
+		if !namespaceSep.MatchString(code[m[5]:]) {
+			return true
+		}
+	}
+	return false
+}
 
 // LoadDirWithout loads dir like LoadDir, unless one of its policies
 // names a Domain or Group entity: then it returns those file names,
@@ -31,7 +52,7 @@ func (e *Engine) LoadDirWithout(dir string) (refs []string, err error) {
 func DirectoryReferences(sources map[string]string) []string {
 	var names []string
 	for name, src := range sources {
-		if directoryRef.MatchString(cedarCode(src)) {
+		if namesDirectoryType(cedarCode(src)) {
 			names = append(names, name)
 		}
 	}
