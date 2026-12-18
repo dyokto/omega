@@ -111,6 +111,11 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 		k8sSVIDTemplate            string
 		k8sTokenAudiences          []string
 		k8sKubeconfig              string
+		awsIIDAttestEnable         bool
+		awsIIDCerts                []string
+		awsIIDAccounts             []string
+		awsIIDMaxAge               time.Duration
+		awsIIDSVIDTemplate         string
 		auditOTLPEndpoint          string
 		auditOTLPInsecure          bool
 		auditOTLPHeaders           []string
@@ -712,6 +717,19 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 					k8sSVIDTemplate, k8sTokenAudiences)
 			}
 
+			if awsIIDAttestEnable {
+				attestor, err := buildAWSIIDAttestor(awsIIDCerts, awsIIDAccounts, awsIIDMaxAge)
+				if err != nil {
+					return fmt.Errorf("aws-iid-attest: %w", err)
+				}
+				if err := checkAttestTemplate("--aws-iid-svid-template", awsIIDSVIDTemplate, ca.TrustDomain(), renderSampleAWSIID); err != nil {
+					return fmt.Errorf("aws-iid-attest: %w", err)
+				}
+				apiServer = apiServer.WithAWSIIDAttestor(attestor, awsIIDSVIDTemplate)
+				fmt.Fprintf(os.Stderr, "omega server: aws iid attestor enabled (template=%s, regions=%v, accounts=%v, max age=%s)\n",
+					awsIIDSVIDTemplate, attestor.Regions(), awsIIDAccounts, awsIIDMaxAge)
+			}
+
 			tlsConf, err := buildServerTLS(tlsCertFile, tlsKeyFile, clientCAFile, clientCertOptional)
 			if err != nil {
 				return err
@@ -989,6 +1007,17 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			"expected audience(s) on the projected token (repeat to allow more than one). Required when --k8s-attest=true: set to the URL workloads use to reach omega (e.g. https://omega.example.com) so a replayed default ServiceAccount token, which carries no such audience, is rejected.")
 		cmd.Flags().StringVar(&k8sKubeconfig, "kubeconfig", "",
 			"path to a kubeconfig for out-of-cluster runs (used by --k8s-attest). Empty = use the in-cluster ServiceAccount config, falling back to the default kubeconfig discovery if that fails.")
+		cmd.Flags().BoolVar(&awsIIDAttestEnable, "aws-iid-attest", false,
+			"enable the POST /v1/attest/aws-iid endpoint: an EC2 instance presents its RSA-2048 signed instance identity document + CSR, omega verifies the signature against --aws-iid-cert and issues an X.509-SVID. Each document enrolls once.")
+		cmd.Flags().StringArrayVar(&awsIIDCerts, "aws-iid-cert", nil,
+			"region=path to AWS's RSA-2048 public certificate for instance identity documents in that region (repeat per region). Documents from other regions are refused.")
+		cmd.Flags().StringSliceVar(&awsIIDAccounts, "aws-iid-account", nil,
+			"AWS account ID whose instances may enroll (repeat or comma-separate). Required with --aws-iid-attest.")
+		cmd.Flags().DurationVar(&awsIIDMaxAge, "aws-iid-max-age", time.Hour,
+			"refuse a document whose pendingTime (last launch or start) is older than this, so a copied document that was never used stops working. Raise it if instances enroll later than this after starting; 0 = no limit.")
+		cmd.Flags().StringVar(&awsIIDSVIDTemplate, "aws-iid-svid-template",
+			"spiffe://omega.local/aws/{account_id}/{region}/{instance_id}",
+			"SPIFFE ID template for AWS-attested SVIDs. Placeholders: {account_id}, {region}, {instance_id}. The rendered ID must lie in --trust-domain.")
 		cmd.Flags().StringArrayVar(&tokenExchangeAudiences, "token-exchange-audience", []string{api.DefaultTokenExchangeAudience},
 			"audience that marks a token as issued for POST /v1/token/exchange (repeatable). The actor token must carry one, and so must "+
 				"the subject token unless the actor already holds it. --issuer-url is always accepted too.")

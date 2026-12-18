@@ -153,7 +153,19 @@ open CA. This is the threat the startup warning names.
   to unauthenticated callers are attested instead: `POST
   /v1/attest/k8s` verifies a projected ServiceAccount token against
   the Kubernetes `TokenReview` API and derives the SPIFFE ID from the
-  verified claims rather than from the request.
+  verified claims rather than from the request. `POST
+  /v1/attest/aws-iid` does the same with an EC2 instance identity
+  document, verified against AWS's RSA-2048 certificate for its
+  region; because the document does not expire, each one enrolls
+  once (the instance's latest `pendingTime` is recorded), so a copied
+  document cannot mint a second SVID
+  ([ADR 0029](adr/0029-server-side-aws-instance-identity-attestation.md)).
+  The document is not bound to the CSR key, so before the instance
+  enrolls, anything that can read its metadata service (another
+  process, or an SSRF that reaches IMDS) can enroll first with its own
+  key and lock the real agent out until a stop and start; require
+  IMDSv2 with a hop limit of 1 and see
+  [docs/attest-aws-iid.md](attest-aws-iid.md#limits).
 - Residual risk: **`--require-auth` defaults to false**, which
   preserves the original open behaviour, so a deployment that has not
   set it hands out any identity to anyone who can open a socket. Omega
@@ -177,7 +189,7 @@ open CA. This is the threat the startup warning names.
   audit row.
 - Out-of-tree mitigation: restrict who can reach `--http-addr` at the
   network layer (NetworkPolicy, security group, mesh authorization).
-- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
+- `--client-cert-optional` ([ADR 0012](adr/0012-optional-client-certificates.md)) moves the client-certificate requirement from the handshake to the gated routes: they still require a verified SVID, while the ungated routes become reachable without one (`GET /healthz`, `GET /v1/leader`, `GET /v1/domains` and `GET /v1/domains/{name}` (domain data), `GET /v1/bundle`, `GET /v1/spiffe-bundle`, `GET /v1/jwt/bundle`, `GET /v1/federation/bundles` (federation peers), the `/.well-known/` discovery documents, `GET /metrics`, and the enrollment paths `POST /v1/attest/k8s`, `POST /v1/attest/aws-iid` and `POST /v1/oidc/exchange`), including their audit deny rows and TokenReview calls. It is refused without `--require-auth`.
 
 ### S4: Obtaining another workload's identity through the SPIFFE CSI driver
 

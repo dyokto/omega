@@ -59,6 +59,8 @@ type Server struct {
 	exchangeAudiences     []string
 	k8sAttestor           *attest.K8sAttestor
 	k8sSVIDTemplate       string
+	awsIIDAttestor        *attest.AWSIIDAttestor
+	awsIIDTemplate        string
 	oidc                  *oidc.Registry
 	idJAG                 *oidc.Registry
 	idJAGMaxAssertionTTL  time.Duration
@@ -351,14 +353,16 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.role&RoleIdentity != 0 {
 		handle("POST /v1/svid", issuingOnly(gated(s.issueSVID)))
-		// The attestation enrollment paths (POST /v1/attest/k8s and
-		// POST /v1/oidc/exchange) carry their own platform-rooted / external-
-		// IdP proof and are how a workload obtains its *first* SVID, so they
-		// are gated by the leader check only, not by requireSPIFFEAuth -
+		// The attestation enrollment paths (POST /v1/attest/k8s,
+		// POST /v1/attest/aws-iid and POST /v1/oidc/exchange) carry their
+		// own platform-rooted / external-IdP proof and are how a workload
+		// obtains its *first* SVID, so they are gated by the leader check
+		// only, not by requireSPIFFEAuth -
 		// requiring an Omega client SVID here would break the bootstrap
 		// chicken-and-egg the trust-model design (#83) calls out. They derive
 		// identity from validated input, never a caller-asserted spiffe_id.
 		handle("POST /v1/attest/k8s", issuingOnly(leaderOnly(s.attestK8s)))
+		handle("POST /v1/attest/aws-iid", issuingOnly(leaderOnly(s.attestAWSIID)))
 		handle("GET /v1/bundle", s.getBundle)
 		handle("GET /v1/spiffe-bundle", s.getSPIFFEBundle)
 		handle("POST /v1/svid/jwt", issuingOnly(gated(s.issueJWTSVID)))

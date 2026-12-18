@@ -81,6 +81,11 @@ var (
 		Help: "Refused Omega-User-Token requests left off the audit chain: held back by the once-a-minute refusal limit, or their row could not be written.",
 	})
 
+	AttestRefusalsUnaudited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "omega_attest_refusals_unaudited_total",
+		Help: "Attestation refusals left off the audit chain, by kind: not from an allowed account or tenant, or held back by the once-a-minute limit per instance or identity.",
+	}, []string{"kind"})
+
 	DomainsCreated = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "omega_domains_created_total",
 		Help: "Total domains created via the admin API.",
@@ -111,7 +116,7 @@ func init() {
 	Registry.MustRegister(
 		BuildInfo, HTTPRequests, HTTPLatency,
 		SVIDIssued, SVIDIssueRefused, Decisions, DecisionLatency, AuditAppended, DomainsCreated, DomainsUnprojected,
-		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed,
+		StoredPolicySetLoadFailures, StoredPolicies, UIProxyRefusalsSuppressed, AttestRefusalsUnaudited,
 		FederationFetches, FederationPeerEndpoint, FederationPeerLastSuccess, FederationPeerStale,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),

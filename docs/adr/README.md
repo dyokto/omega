@@ -85,6 +85,7 @@ index to avoid collisions.
 | [0025](0025-federation-endpoint-failover.md) | Fail over between a federated peer's bundle endpoints | Accepted |
 | [0026](0026-id-jag-default-resources.md) | ID-JAGs without a `resource` claim use the IdP's configured resources | Accepted |
 | [0028](0028-identity-and-policy-server-roles.md) | Identity and policy server roles that run apart | Accepted |
+| [0029](0029-server-side-aws-instance-identity-attestation.md) | Server-side attestation of EC2 instances by their instance identity document | Accepted |
 | [0031](0031-registered-id-jag-clients.md) | Registered standard client_ids for the ID-JAG grant | Accepted |
 | [0032](0032-agent-scoped-workload-issuance.md) | Node agents obtain workload SVIDs within a configured scope | Accepted |
 | [0033](0033-audit-replay.md) | Replaying state from the audit chain, read-only | Accepted |

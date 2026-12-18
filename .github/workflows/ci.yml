@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission, falco-rules, agent-scope]
+        example: [federation, postgres, postgres-ha, mcp-a2a-delegation, id-jag, id-jag-dex, local-pdp, scim, audit-siem, oidc-federation, audit-otlp, ca-vault-pki, ca-step-ca, ca-aws-pca, aws-iid, spiffe-bundle-tdf, spire-upstream, spire-upstream-live, spire-interop, spire-authz, ca-rotation, ui-auth, admission, falco-rules, agent-scope]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
