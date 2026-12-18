@@ -271,6 +271,13 @@ func (s *Store) schemaDDL() []string {
 			   digest       TEXT   NOT NULL,
 			   updated_at   BIGINT NOT NULL
 			 )`,
+			`CREATE TABLE IF NOT EXISTS attested_nodes (
+			   kind        TEXT   NOT NULL,
+			   node        TEXT   NOT NULL,
+			   generation  BIGINT NOT NULL,
+			   attested_at BIGINT NOT NULL,
+			   PRIMARY KEY (kind, node)
+			 )`,
 			`CREATE TABLE IF NOT EXISTS policies (
 			   id         TEXT   PRIMARY KEY,
 			   text       TEXT   NOT NULL,
@@ -388,6 +395,13 @@ func (s *Store) schemaDDL() []string {
 		   seq          INTEGER NOT NULL,
 		   digest       TEXT    NOT NULL,
 		   updated_at   INTEGER NOT NULL
+		 )`,
+		`CREATE TABLE IF NOT EXISTS attested_nodes (
+		   kind        TEXT    NOT NULL,
+		   node        TEXT    NOT NULL,
+		   generation  INTEGER NOT NULL,
+		   attested_at INTEGER NOT NULL,
+		   PRIMARY KEY (kind, node)
 		 )`,
 		`CREATE TABLE IF NOT EXISTS policies (
 		   id         TEXT    PRIMARY KEY,
