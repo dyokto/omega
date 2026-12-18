@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -484,7 +483,15 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 					return fmt.Errorf("number the trust bundle from the stored spiffe_sequence: %w", err)
 				}
 			}
-			if (auditKeyring != nil || reloadUpstream != nil || policyDir != "" || caReloader != nil || upstreamCADistrustFile != "") && len(sighupSignals) > 0 {
+			// When --client-ca trusts Omega's CA, the listener's client
+			// CAs follow the trust bundle as it is at each handshake, and
+			// SIGHUP re-reads the keypair and --client-ca, so mutual TLS
+			// follows a CA rotation.
+			listenerTLS, err := buildServerTLS(tlsCertFile, tlsKeyFile, clientCAFile, clientCertOptional, ca.BundlePEM)
+			if err != nil {
+				return err
+			}
+			if (auditKeyring != nil || reloadUpstream != nil || policyDir != "" || caReloader != nil || upstreamCADistrustFile != "" || listenerTLS != nil) && len(sighupSignals) > 0 {
 				hup := make(chan os.Signal, 1)
 				signal.Notify(hup, sighupSignals...)
 				go func() {
@@ -503,6 +510,13 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 							}
 							if reloadUpstream != nil {
 								reloadUpstream()
+							}
+							if listenerTLS != nil {
+								if err := listenerTLS.reload(); err != nil {
+									fmt.Fprintf(os.Stderr, "omega server: TLS reload failed, keeping the previous keypair and client CAs: %v\n", err)
+								} else {
+									fmt.Fprintf(os.Stderr, "omega server: TLS keypair and client CAs reloaded\n")
+								}
 							}
 							// The built-in CA's directory, after an
 							// `omega ca prepare|activate|retire`.
@@ -731,10 +745,6 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 					awsIIDSVIDTemplate, attestor.Regions(), awsIIDAccounts, awsIIDMaxAge)
 			}
 
-			tlsConf, err := buildServerTLS(tlsCertFile, tlsKeyFile, clientCAFile, clientCertOptional)
-			if err != nil {
-				return err
-			}
 			if clientCertOptional && !requireAuth {
 				return errors.New("--client-cert-optional requires --require-auth: without it the handshake is the only gate on write, issuance and PDP routes, and removing it opens them to callers with no certificate")
 			}
@@ -821,6 +831,10 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 			}
 			go apiServer.RunDirectorySync(ctx, 5*time.Second)
 
+			var tlsConf *tls.Config
+			if listenerTLS != nil {
+				tlsConf = listenerTLS.config()
+			}
 			srv := &http.Server{
 				Addr:    httpAddr,
 				Handler: apiServer.Handler(),
@@ -842,7 +856,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 					scheme = "https"
 				}
 				fmt.Fprintf(os.Stderr, "omega server: trust-domain=%s data-dir=%s listen=%s://%s\n", ca.TrustDomain(), dataDir, scheme, httpAddr)
-				// Cert/key are already loaded into TLSConfig.Certificates, so
+				// The keypair comes from TLSConfig.GetCertificate, so
 				// ListenAndServeTLS takes empty path arguments.
 				serve := srv.ListenAndServe
 				if tlsConf != nil {
@@ -920,7 +934,7 @@ func newServerRoleCommand(role api.Role) *cobra.Command {
 	cmd.Flags().StringVar(&tlsKeyFile, "tls-key", "",
 		"PEM private key matching --tls-cert. Required when --tls-cert is set.")
 	cmd.Flags().StringVar(&clientCAFile, "client-ca", "",
-		"PEM CA bundle used to require and verify client certificates (mutual TLS). When set, the listener rejects any client whose certificate does not chain to this bundle, and requires a certificate on every connection unless --client-cert-optional. Requires --tls-cert/--tls-key. Empty (default) disables client-cert verification.")
+		"PEM CA bundle used to require and verify client certificates (mutual TLS). When set, the listener rejects any client whose certificate does not chain to this bundle, and requires a certificate on every connection unless --client-cert-optional. When the file lists a CA from Omega's own trust bundle, the listener also trusts the CAs that bundle gains later, such as one prepared and activated with `omega ca`. SIGHUP re-reads this file, --tls-cert and --tls-key, and keeps the previous ones if any fails to load. Requires --tls-cert/--tls-key. Empty (default) disables client-cert verification.")
 	cmd.Flags().BoolVar(&clientCertOptional, "client-cert-optional", false,
 		"with --client-ca and --require-auth, verify a client certificate when one is presented instead of requiring it on every connection. Endpoints gated by --require-auth still require a verified SPIFFE client certificate; ungated ones become reachable without one: health and leader state, GET /v1/domains, the trust and federation bundles, discovery documents, /metrics, the enrollment paths, and POST /oauth2/token, which authenticates its own client. See ADR 0012. Lets JWT-SVID clients use the spiffe_jwt method of the ID-JAG grant under --require-auth.")
 	cmd.Flags().BoolVar(&requireAuth, "require-auth", false,
@@ -1180,59 +1194,6 @@ func parseAgentScopes(specs []string, requireAuth bool, source identity.SourceKi
 		return nil, fmt.Errorf("--agent-scope: %w", err)
 	}
 	return out, nil
-}
-
-// buildServerTLS assembles the listener tls.Config from the operator's
-// flags. It returns (nil, nil) when no --tls-cert/--tls-key are set so
-// the caller serves plaintext HTTP (the backward-compatible default).
-//
-// When cert+key are set it serves TLS with a 1.2 floor. When --client-ca
-// is additionally set it switches to mutual TLS: client certificates are
-// verified against that bundle, which is what lets the application layer
-// trust the SPIFFE URI SAN it reads off the peer cert. They are required
-// on every handshake unless clientCertOptional, in which case only a
-// presented certificate is checked.
-func buildServerTLS(certFile, keyFile, clientCAFile string, clientCertOptional bool) (*tls.Config, error) {
-	if clientCertOptional && clientCAFile == "" {
-		return nil, errors.New("--client-cert-optional requires --client-ca")
-	}
-	if certFile == "" && keyFile == "" {
-		if clientCAFile != "" {
-			return nil, errors.New("--client-ca requires --tls-cert/--tls-key: client-cert verification only applies to a TLS listener")
-		}
-		return nil, nil
-	}
-	if certFile == "" || keyFile == "" {
-		return nil, errors.New("--tls-cert and --tls-key must be set together")
-	}
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load tls keypair: %w", err)
-	}
-	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{cert},
-	}
-	if clientCAFile != "" {
-		// #nosec G304 -- clientCAFile is operator-supplied via --client-ca, not user input.
-		pem, err := os.ReadFile(clientCAFile)
-		if err != nil {
-			return nil, fmt.Errorf("read --client-ca: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("--client-ca %q contained no PEM certificates", clientCAFile)
-		}
-		cfg.ClientCAs = pool
-		cfg.ClientAuth = tls.RequireAndVerifyClientCert
-		if clientCertOptional {
-			// Routes that need a caller identity still demand a verified
-			// SVID through requireSPIFFEAuth; only the handshake stops
-			// insisting on one.
-			cfg.ClientAuth = tls.VerifyClientCertIfGiven
-		}
-	}
-	return cfg, nil
 }
 
 // readUpstreamMaterial loads the upstream trust files. An empty JWKS is
