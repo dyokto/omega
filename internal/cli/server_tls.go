@@ -18,8 +18,10 @@ import (
 // bundle, the operator trusts Omega's issuer, and the client CAs also
 // follow that bundle as it is at each handshake: SVIDs from a CA prepared
 // or activated with `omega ca` (ADR 0019) are accepted without a restart,
-// and a retired CA stays trusted only while --client-ca lists it. When it
-// lists none, the client CAs are the file alone.
+// and a retired CA stays trusted only while --client-ca lists it. A CA
+// above another one in the bundle is not taken from it: trusting an
+// organization's root would admit every CA under that root. When the
+// file lists none of Omega's CAs, the client CAs are the file alone.
 type serverTLS struct {
 	certFile, keyFile, clientCAFile string
 	clientAuth                      tls.ClientAuthType
@@ -177,12 +179,28 @@ func (s *serverTLS) current() (tls.Certificate, *x509.CertPool) {
 		}
 		if followBundle {
 			for _, c := range own {
-				pool.AddCert(c)
+				if !issuedAnother(c, own) {
+					pool.AddCert(c)
+				}
 			}
 		}
 		s.pool, s.poolStale = pool, false
 	}
 	return s.cert, s.pool
+}
+
+// issuedAnother reports whether c issued another CA in cas. A CA renewed
+// with the same name and key is the same CA, not one c issued.
+func issuedAnother(c *x509.Certificate, cas []*x509.Certificate) bool {
+	for _, o := range cas {
+		if bytes.Equal(o.RawSubject, c.RawSubject) && bytes.Equal(o.RawSubjectPublicKeyInfo, c.RawSubjectPublicKeyInfo) {
+			continue
+		}
+		if bytes.Equal(o.RawIssuer, c.RawSubject) && o.CheckSignatureFrom(c) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePEMCerts returns the certificates in data. Like
