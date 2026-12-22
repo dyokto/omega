@@ -301,7 +301,7 @@ jobs:
           # Pinned rather than `latest`: this step is a hard gate, and a
           # new upstream release adding a check would otherwise fail CI
           # on a commit that changed nothing. Bump deliberately.
-          version: v2.13.2
+          version: v2.16.0
 
   govulncheck:
     runs-on: ubuntu-latest

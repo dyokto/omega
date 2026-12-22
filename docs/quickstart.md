@@ -1,6 +1,6 @@
 # Quick start
 
-Run the Omega control plane on your machine, ask its AuthZEN 1.0 endpoint whether a workload may read a document and get "no", create the domain the policy refers to, ask again and get "yes", then issue an X.509-SVID for that workload. You need Go 1.26.12 or later (or Docker) and `curl`; no cloud account or Kubernetes cluster. The server runs with its development defaults: a self-signed CA, SQLite, and no authentication on the API. That is for trying it out only; [SECURITY.md](../SECURITY.md) says what pre-alpha means.
+Run the Omega control plane on your machine, ask its AuthZEN 1.0 endpoint whether a workload may read a document and get "no", create the domain the policy refers to, ask again and get "yes", then issue an X.509-SVID for that workload. You need Go 1.27.5 or later (or Docker) and `curl`; no cloud account or Kubernetes cluster. The server runs with its development defaults: a self-signed CA, SQLite, and no authentication on the API. That is for trying it out only; [SECURITY.md](../SECURITY.md) says what pre-alpha means.
 
 ## Install
 
@@ -8,7 +8,7 @@ Run the Omega control plane on your machine, ask its AuthZEN 1.0 endpoint whethe
 
 ### From source
 
-Needs Go 1.26.12 or later (the `go` line in `go.mod`). `make build` writes `bin/omega`; the steps below run from the repository root.
+Needs Go 1.27.5 or later (the `go` line in `go.mod`). `make build` writes `bin/omega`; the steps below run from the repository root.
 
 ```sh
 git clone https://github.com/dyokto/omega
