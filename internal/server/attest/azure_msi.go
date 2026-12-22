@@ -80,8 +80,7 @@ type AzureMSIConfig struct {
 
 // AzureMSIClaims are the claims of a verified managed-identity token
 // that omega uses. The resource fields are parsed from `xms_mirid` and
-// are empty when the token does not carry it or it is not a top-level
-// resource ID.
+// are empty when it is not a top-level resource ID.
 type AzureMSIClaims struct {
 	TenantID         string
 	ObjectID         string
@@ -328,9 +327,10 @@ type azureResourceID struct {
 // /subscriptions/{sub}/resourceGroups/{rg}/providers/{ns}/{type}/{name}.
 // Azure treats every part case-insensitively and does not keep one
 // case for them (ARM may report a resource group in another case than
-// it was created with), so the parts are lowercased: one identity
-// always renders the same SPIFFE ID. Child resources (more segments) and anything else are
-// refused: their last segment alone does not name a resource.
+// it was created with), so ASCII letters are lowercased: one identity
+// always renders the same SPIFFE ID. Child resources (more segments)
+// and anything else are refused: their last segment alone does not name
+// a resource.
 func parseAzureResourceID(id string) (azureResourceID, bool) {
 	parts := strings.Split(strings.TrimPrefix(id, "/"), "/")
 	if len(parts) != 8 ||
@@ -345,9 +345,22 @@ func parseAzureResourceID(id string) (azureResourceID, bool) {
 		}
 	}
 	for i := range parts {
-		parts[i] = strings.ToLower(parts[i])
+		parts[i] = lowerASCII(parts[i])
 	}
 	return azureResourceID{subscription: parts[1], group: parts[3], provider: parts[5], typ: parts[6], name: parts[7]}, true
+}
+
+// lowerASCII lowercases A-Z only. strings.ToLower also maps U+212A to
+// "k" and U+0130 to "i", both allowed in a resource group name, which
+// would give two resource groups the same SPIFFE ID. Left as they are,
+// they are refused when the ID is parsed.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // discover returns the tenant's issuers, fetching the v1.0 and v2.0

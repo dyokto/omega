@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
 
 const (
@@ -548,6 +549,36 @@ func TestParseAzureResourceID(t *testing.T) {
 		got, ok := parseAzureResourceID(tc.in)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("parseAzureResourceID(%q) = %+v %v", tc.in, got, ok)
+		}
+	}
+}
+
+// U+212A and U+0130 lowercase to ASCII "k" and "i" under Unicode rules;
+// a resource group named with one must not get the ID of the ASCII name.
+func TestAzureMSILookalikeResourceGroup(t *testing.T) {
+	f := newFakeEntra(t)
+	a := newTestMSIAttestor(t, f)
+	const tmpl = "spiffe://omega.local/azure/{subscription_id}/{resource_group}/{resource_provider}/{resource_type}/{resource_name}"
+	for _, tc := range []struct {
+		group string
+		ok    bool
+	}{
+		{"INFRA-K8S", true},
+		{"infra-\u212A8s", false},
+		{"\u0130nfra-k8s", false},
+	} {
+		c := f.claims(testTenant)
+		c["xms_mirid"] = strings.Replace(testMIResouceID, "rg-web", tc.group, 1)
+		claims, err := a.Attest(context.Background(), signMSIToken(t, f.key("k1"), jose.RS256, "k1", c))
+		if err != nil {
+			t.Fatalf("%+q: %v", tc.group, err)
+		}
+		rendered, err := RenderAzureMSISPIFFEID(tmpl, claims)
+		if err == nil {
+			_, err = spiffeid.FromString(rendered)
+		}
+		if (err == nil) != tc.ok {
+			t.Errorf("%+q rendered %+q, err %v", tc.group, rendered, err)
 		}
 	}
 }

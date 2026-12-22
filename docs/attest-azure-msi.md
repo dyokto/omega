@@ -1,18 +1,19 @@
 # Azure managed identity attestation
 
-`--azure-msi-attest` lets an Azure resource with a [managed identity](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/overview) (a VM, a scale set, App Service, Container Apps and so on) get its first X.509-SVID from `POST /v1/attest/azure-msi` by presenting a Microsoft Entra ID access token it obtained for omega. omega validates the token against the tenant's published signing keys, checks issuer, tenant and audience, and derives the SPIFFE ID from the token, not from the request. Like the other `/v1/attest/` routes it is an enrollment path, open to callers without a client SVID under `--require-auth`; after enrolling, the workload renews through `POST /v1/svid` with its SVID ([ADR 0030](adr/0030-server-side-azure-managed-identity-attestation.md)).
+`--azure-msi-attest` lets an Azure resource with a [managed identity](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/overview) (a VM, a scale set, App Service, Container Apps and so on) get its first X.509-SVID from `POST /v1/attest/azure-msi` by presenting a Microsoft Entra ID access token it obtained for omega. omega validates the token against the tenant's published signing keys, checks issuer, tenant and audience, and derives the SPIFFE ID from the token, not from the request. Like the other `/v1/attest/` routes it is an enrollment path, open to callers without a client SVID under `--require-auth` when the listener runs with `--client-cert-optional`; after enrolling, the workload renews through `POST /v1/svid` with its SVID ([ADR 0030](adr/0030-server-side-azure-managed-identity-attestation.md)).
 
 ## Configuration
 
-The token's audience is an app registration that stands for omega: register one (no secret or redirect URI is needed) and give it an application ID URI such as `api://omega`. Managed identities request tokens for that URI.
+The token's audience is an app registration that stands for omega: register one (no secret or redirect URI is needed) and give it an application ID URI such as `api://<client-id>`. Managed identities request tokens for that URI.
 
 ```bash
 omega server \
   --trust-domain example.com \
-  --require-auth --client-ca /etc/omega/client-ca.pem \
+  --tls-cert /etc/omega/tls.pem --tls-key /etc/omega/tls-key.pem \
+  --require-auth --client-ca /etc/omega/client-ca.pem --client-cert-optional \
   --azure-msi-attest \
-  --azure-msi-tenant 72f988bf-86f1-41af-91ab-2d7cd011db47 \
-  --azure-msi-audience api://omega \
+  --azure-msi-tenant 00000000-0000-0000-0000-000000000000 \
+  --azure-msi-audience 'api://<client-id>' \
   --azure-msi-svid-template 'spiffe://example.com/azure/{subscription_id}/{resource_group}/{resource_provider}/{resource_type}/{resource_name}'
 ```
 
@@ -32,7 +33,7 @@ On an Azure VM:
 
 ```bash
 TOKEN=$(curl -s -H 'Metadata: true' \
-  'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=api://omega' |
+  'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=api://<client-id>' |
   jq -r .access_token)
 openssl ecparam -name prime256v1 -genkey -noout -out svid.key
 openssl req -new -key svid.key -subj /CN=vm -out svid.csr
@@ -60,7 +61,7 @@ A rejection is answered with `401`. A token not shown to come from an allowed te
 | --- | --- |
 | `{tenant_id}` | `tid` |
 | `{object_id}` | `oid`, the identity's service principal object ID; stable for the life of the identity |
-| `{subscription_id}`, `{resource_group}`, `{resource_provider}`, `{resource_type}`, `{resource_name}` | `xms_mirid`, the Azure resource ID of the identity: the user-assigned identity, or for a system-assigned one, the resource it belongs to. Lowercased, since Azure does not keep one case for resource IDs |
+| `{subscription_id}`, `{resource_group}`, `{resource_provider}`, `{resource_type}`, `{resource_name}` | `xms_mirid`, the Azure resource ID of the identity: the user-assigned identity, or for a system-assigned one, the resource it belongs to. ASCII letters are lowercased, since Azure does not keep one case for resource IDs. A resource group name with parentheses or non-ASCII letters, which Azure allows, does not fit a SPIFFE ID and gets a `400` |
 
 A resource name is unique only within its subscription, resource group, provider and type, so omega refuses at startup a template that uses `{resource_name}` without the other four. Only a top-level resource ID (`/subscriptions/{sub}/resourceGroups/{rg}/providers/{ns}/{type}/{name}`) fills them; a child resource, such as an App Service slot, leaves them empty.
 

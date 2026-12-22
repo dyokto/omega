@@ -642,8 +642,10 @@ paths:
         v2.0 OpenID Connect metadata of the configured tenants
         (`--azure-msi-tenant`): exact `iss`, RS256 signature, `tid`,
         `exp`, and `aud` in `--azure-msi-audience`. Tokens issued for
-        a user (`scp`, or `idtyp` other than `app`) are refused. The
-        SPIFFE ID comes from `--azure-msi-svid-template`.
+        a user (`scp`, or `idtyp` other than `app`) are refused, and
+        so are tokens without an Azure resource ID in `xms_mirid`,
+        such as an ordinary service principal's. The SPIFFE ID comes
+        from `--azure-msi-svid-template`.
 
         Returns `404 Not Found` when the server was started without
         `--azure-msi-attest`, `401 Unauthorized` when the token is
