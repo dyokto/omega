@@ -19,7 +19,7 @@ Omega issues or consumes SPIFFE identities, decides what each one may do with an
 
 ## Try it
 
-Needs Go 1.26.12 or later and `curl`. Build the binary, start the control plane with the example policy (any workload in the domain `media` may read), create that domain, and ask whether a workload in it may read a document:
+Needs Go 1.27.5 or later and `curl`. Build the binary, start the control plane with the example policy (any workload in the domain `media` may read), create that domain, and ask whether a workload in it may read a document:
 
 ```sh
 git clone https://github.com/dyokto/omega

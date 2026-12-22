@@ -11,7 +11,7 @@ github.com/dyokto/omega/internal/server/identity 85
 github.com/dyokto/omega/internal/server/oidc 81
 github.com/dyokto/omega/internal/server/policy 85
 github.com/dyokto/omega/internal/server/storage 72
-github.com/dyokto/omega/internal/cli 65
+github.com/dyokto/omega/internal/cli 68
 github.com/dyokto/omega/internal/agent/workloadapi 43
 github.com/dyokto/omega/internal/agent/attestor 70
 github.com/dyokto/omega/internal/agent/attestor/k8s 95
