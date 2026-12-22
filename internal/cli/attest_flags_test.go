@@ -101,3 +101,64 @@ func TestAWSIIDMaxAgeDefaultsToAnHour(t *testing.T) {
 		t.Fatalf("--aws-iid-max-age default = %v, want 1h", f)
 	}
 }
+
+const (
+	guid1 = "00000000-0000-4000-8000-000000000001"
+	guid2 = "00000000-0000-4000-8000-000000000002"
+)
+
+func TestBuildAzureMSIAttestor(t *testing.T) {
+	cases := []struct {
+		name               string
+		tenants, audiences []string
+		authority          string
+		template           string
+		wantErr            string
+	}{
+		{name: "ok", tenants: []string{" " + guid1 + " ", guid2}, audiences: []string{"api://omega"}},
+		{name: "no tenant", tenants: []string{" "}, audiences: []string{"api://omega"}, wantErr: "--azure-msi-tenant is required"},
+		{name: "no audience", tenants: []string{guid1}, wantErr: "--azure-msi-audience is required"},
+		{name: "not a guid", tenants: []string{"contoso.onmicrosoft.com"}, audiences: []string{"a"}, wantErr: "GUID"},
+		{name: "http authority", tenants: []string{guid1}, audiences: []string{"a"}, authority: "http://login.example", wantErr: "https"},
+		{name: "resource name alone", tenants: []string{guid1}, audiences: []string{"a"}, template: "spiffe://omega.local/azure/{resource_group}/{resource_name}",
+			wantErr: "--azure-msi-svid-template"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := buildAzureMSIAttestor(tc.tenants, tc.audiences, tc.authority, tc.template)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(a.Tenants(), ","); got != guid1+","+guid2 {
+				t.Fatalf("tenants = %s", got)
+			}
+		})
+	}
+}
+
+func TestServerCommandRequiresAzureMSIAudience(t *testing.T) {
+	cmd := newServerCommand()
+	cmd.SilenceErrors = true
+	cmd.SilenceUsage = true
+	cmd.SetArgs([]string{"--azure-msi-attest", "--azure-msi-tenant", guid1, "--data-dir", t.TempDir()})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--azure-msi-audience") {
+		t.Fatalf("want a startup error naming --azure-msi-audience, got %v", err)
+	}
+}
+
+func TestCheckAzureMSITemplateAtStartup(t *testing.T) {
+	td := spiffeid.RequireTrustDomainFromString("example.org")
+	if err := checkAttestTemplate("--azure-msi-svid-template", "spiffe://example.org/azure/{subscription_id}/{resource_group}/{resource_provider}/{resource_type}/{resource_name}", td, renderSampleAzureMSI); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAttestTemplate("--azure-msi-svid-template", "spiffe://omega.local/azure/{tenant_id}/{object_id}", td, renderSampleAzureMSI); err == nil || !strings.Contains(err.Error(), "not in trust domain") {
+		t.Fatalf("err = %v", err)
+	}
+}

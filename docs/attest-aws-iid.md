@@ -1,6 +1,6 @@
 # AWS instance identity attestation
 
-`--aws-iid-attest` lets an EC2 instance get its first X.509-SVID from `POST /v1/attest/aws-iid` by presenting its signed [instance identity document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-identity-documents.html). omega checks the signature against AWS's public certificate for the instance's region, checks the account against an allowlist, and derives the SPIFFE ID from the document, not from the request. It never calls AWS. Like `POST /v1/attest/k8s`, the route is an enrollment path: it stays open to callers without a client SVID under `--require-auth`, and after enrolling the instance renews through `POST /v1/svid` with its SVID ([ADR 0029](adr/0029-server-side-aws-instance-identity-attestation.md)).
+`--aws-iid-attest` lets an EC2 instance get its first X.509-SVID from `POST /v1/attest/aws-iid` by presenting its signed [instance identity document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-identity-documents.html). omega checks the signature against AWS's public certificate for the instance's region, checks the account against an allowlist, and derives the SPIFFE ID from the document, not from the request. It never calls AWS. Like `POST /v1/attest/k8s`, the route is an enrollment path: it stays open to callers without a client SVID under `--require-auth` when the listener runs with `--client-cert-optional`, and after enrolling the instance renews through `POST /v1/svid` with its SVID ([ADR 0029](adr/0029-server-side-aws-instance-identity-attestation.md)).
 
 ## Configuration
 
@@ -9,7 +9,8 @@ AWS publishes three signatures for the document. omega accepts the RSA-2048 one 
 ```bash
 omega server \
   --trust-domain example.com \
-  --require-auth --client-ca /etc/omega/client-ca.pem \
+  --tls-cert /etc/omega/tls.pem --tls-key /etc/omega/tls-key.pem \
+  --require-auth --client-ca /etc/omega/client-ca.pem --client-cert-optional \
   --aws-iid-attest \
   --aws-iid-cert us-east-1=/etc/omega/aws-iid/us-east-1.pem \
   --aws-iid-cert eu-west-1=/etc/omega/aws-iid/eu-west-1.pem \

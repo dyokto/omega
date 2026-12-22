@@ -64,8 +64,8 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 	// row a minute, so a replayed document cannot grow the chain at
 	// will; the next row counts the ones held back.
 	refuse := func(ctx context.Context, status int, err error, claims *attest.AWSIIDClaims) {
-		node := claims.AccountID + "/" + claims.Region + "/" + claims.InstanceID
-		if ok, suppressed := s.refusals.allow("attest.aws_iid\x00"+node, time.Now()); ok {
+		key := "attest.aws_iid\x00" + claims.AccountID + "/" + claims.Region + "/" + claims.InstanceID
+		if ok, suppressed := s.refusals.allow(key, time.Now()); ok {
 			payload := map[string]any{
 				"error": err.Error(), "status": status,
 				"account_id": claims.AccountID, "region": claims.Region, "instance_id": claims.InstanceID,
@@ -73,7 +73,13 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 			if suppressed > 0 {
 				payload["suppressed"] = suppressed
 			}
-			s.audit(ctx, storage.AuditEvent{Kind: "attest.aws_iid", Decision: "deny", Payload: mustJSON(payload)})
+			if aerr := s.appendAudit(ctx, storage.AuditEvent{Kind: "attest.aws_iid", Decision: "deny", Payload: mustJSON(payload)}); aerr != nil {
+				// Kept for the next row, which is tried on the next
+				// refusal (once a window on a follower).
+				slog.Warn("aws iid refusal not audited; retrying on the next one", "instance", claims.InstanceID, "err", aerr)
+				metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid").Inc()
+				s.refusals.unrecorded(key, suppressed+1, !errors.Is(aerr, storage.ErrNotLeader))
+			}
 		} else {
 			metrics.AttestRefusalsUnaudited.WithLabelValues("aws_iid").Inc()
 		}
@@ -160,7 +166,6 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 		refuse(finish, http.StatusBadGateway, err, claims)
 		return
 	}
-	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	// An enrollment is not handed out without its audit record.
 	if err := s.appendAudit(finish, storage.AuditEvent{
 		Kind:     "attest.aws_iid",
@@ -182,6 +187,8 @@ func (s *Server) attestAWSIID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	// Counted only once the SVID goes out with its audit row.
+	metrics.SVIDIssued.WithLabelValues("x509").Inc()
 	writeJSON(w, http.StatusOK, AWSIIDAttestResponse{
 		SPIFFEID:  id.String(),
 		SVID:      string(svid.CertPEM),
