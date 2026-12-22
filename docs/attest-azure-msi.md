@@ -61,7 +61,7 @@ A rejection is answered with `401`. A token not shown to come from an allowed te
 | --- | --- |
 | `{tenant_id}` | `tid` |
 | `{object_id}` | `oid`, the identity's service principal object ID; stable for the life of the identity |
-| `{subscription_id}`, `{resource_group}`, `{resource_provider}`, `{resource_type}`, `{resource_name}` | `xms_mirid`, the Azure resource ID of the identity: the user-assigned identity, or for a system-assigned one, the resource it belongs to. ASCII letters are lowercased, since Azure does not keep one case for resource IDs. A resource group name with parentheses or non-ASCII letters, which Azure allows, does not fit a SPIFFE ID and gets a `400` |
+| `{subscription_id}`, `{resource_group}`, `{resource_provider}`, `{resource_type}`, `{resource_name}` | `xms_mirid`, the Azure resource ID of the identity: the user-assigned identity, or for a system-assigned one, the resource it belongs to. ASCII letters are lowercased, since Azure does not keep one case for resource IDs. A resource group name may contain parentheses or non-ASCII letters, which a SPIFFE ID cannot; a template with `{resource_group}` then fails with `400` |
 
 A resource name is unique only within its subscription, resource group, provider and type, so omega refuses at startup a template that uses `{resource_name}` without the other four. Only a top-level resource ID (`/subscriptions/{sub}/resourceGroups/{rg}/providers/{ns}/{type}/{name}`) fills them; a child resource, such as an App Service slot, leaves them empty.
 
