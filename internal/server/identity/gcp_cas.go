@@ -188,7 +188,16 @@ func (a *gcpCASAuthority) BundlePEM() []byte {
 	stale := append([]byte(nil), a.bundle...)
 	a.bundleMu.RUnlock()
 
-	a.refreshMu.Lock()
+	// One caller refreshes; while it waits on CAS, the others serve the
+	// cached bundle instead of queueing behind it. The TLS listener
+	// reads the bundle on every handshake.
+	if len(stale) > 0 {
+		if !a.refreshMu.TryLock() {
+			return stale
+		}
+	} else {
+		a.refreshMu.Lock()
+	}
 	defer a.refreshMu.Unlock()
 	a.bundleMu.RLock()
 	if len(a.bundle) > 0 && time.Now().Before(a.bundleExp) {

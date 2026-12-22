@@ -128,7 +128,7 @@ helm install omega ./charts/omega \
   --set agent.enabled=false
 ```
 
-With `server.tls.certManager.enabled` and an `issuerRef` instead of `secretName`, the chart creates a cert-manager `Certificate` for the server Service's names. Omega reads the certificate at startup, so restart the server after cert-manager renews it.
+With `server.tls.certManager.enabled` and an `issuerRef` instead of `secretName`, the chart creates a cert-manager `Certificate` for the server Service's names. Omega reads the certificate at startup and on `SIGHUP`; restart the server after cert-manager renews it.
 
 The probes call `/healthz` over HTTPS. When `server.tls.clientCA` is set without `server.clientCertOptional`, every handshake needs a client certificate, which a kubelet probe cannot present, so the probes check the TCP port instead.
 

@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -210,4 +211,112 @@ func TestParseCAFingerprints(t *testing.T) {
 	if _, err := ParseCAFingerprints([]byte("abcd\n")); err == nil || !strings.Contains(err.Error(), "line 1") {
 		t.Fatalf("short fingerprint: %v", err)
 	}
+}
+
+// With a kept issuing CA distrusted or expired, the root kept with it has
+// nothing left to verify but that CA and its siblings, so it goes too.
+func TestCAOverlapDropsTheRootOfACANoLongerTrusted(t *testing.T) {
+	now := time.Now()
+	year := now.Add(365 * 24 * time.Hour)
+	newCA := func(name string, notAfter time.Time, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name},
+			NotBefore: now.Add(-time.Hour), NotAfter: notAfter, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+		if parent == nil {
+			parent, parentKey = tmpl, key
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, key
+	}
+	bundle := func(cas ...*x509.Certificate) string {
+		var out []byte
+		for _, c := range cas {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		return string(out)
+	}
+	root1, root1Key := newCA("root1", year, nil, nil)
+	a, _ := newCA("A", year, root1, root1Key)
+	short, _ := newCA("short", now.Add(time.Hour), root1, root1Key)
+	a2, _ := newCA("A2", year, root1, root1Key)
+	root2, root2Key := newCA("root2", year, nil, nil)
+	b, _ := newCA("B", year, root2, root2Key)
+	fpA := [][32]byte{sha256.Sum256(a.Raw)}
+	next := bundle(b, root2)
+
+	t.Run("distrusted while kept", func(t *testing.T) {
+		o := newCAOverlap(UpstreamCAGrace)
+		_, _ = o.update([]byte(bundle(a, root1)), now)
+		if served, _ := o.update([]byte(next), now); strings.Count(string(served), "BEGIN") != 4 {
+			t.Fatal("A and root1 must be kept after the rotation")
+		}
+		if n := o.distrust(fpA, now); n != 1 || string(o.serve(now)) != next {
+			t.Fatalf("distrust dropped %d; served %d CAs, want B and root2", n, strings.Count(string(o.serve(now)), "BEGIN"))
+		}
+	})
+	t.Run("distrusted before the rotation", func(t *testing.T) {
+		o := newCAOverlap(UpstreamCAGrace)
+		_, _ = o.update([]byte(bundle(a, root1)), now)
+		o.distrust(fpA, now)
+		if served, _ := o.update([]byte(next), now); string(served) != next {
+			t.Fatal("root1 must not be kept for a distrusted CA")
+		}
+	})
+	t.Run("issuing CA expires first", func(t *testing.T) {
+		o := newCAOverlap(UpstreamCAGrace)
+		_, _ = o.update([]byte(bundle(short, root1)), now)
+		_, _ = o.update([]byte(next), now)
+		if got := string(o.serve(now.Add(2 * time.Hour))); got != next {
+			t.Fatal("root1 must go with the expired CA")
+		}
+	})
+	t.Run("root still has a served CA", func(t *testing.T) {
+		o := newCAOverlap(UpstreamCAGrace)
+		_, _ = o.update([]byte(bundle(a, a2, root1)), now)
+		_, _ = o.update([]byte(next), now)
+		o.distrust(fpA, now)
+		if got := string(o.serve(now)); strings.Count(got, "BEGIN") != 4 || strings.Contains(got, bundle(a)) {
+			t.Fatal("A2 and root1 must stay when only A is distrusted")
+		}
+	})
+	// Another replica that has not distrusted A still stores both CAs.
+	t.Run("restored from the store", func(t *testing.T) {
+		o := newCAOverlap(UpstreamCAGrace)
+		events := 0
+		o.setHook(func(KeptCAEvent) { events++ })
+		_, _ = o.update([]byte(next), now)
+		o.distrust(fpA, now)
+		store := sharedCAs{{DER: a.Raw, KeptAt: now, Until: now.Add(time.Hour)}, {DER: root1.Raw, KeptAt: now, Until: now.Add(time.Hour)}}
+		if err := o.attachStore(store, "omega.local", "vault-pki", now); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(o.serve(now)); got != next {
+			t.Fatal("root1 must not be restored for a distrusted CA")
+		}
+		before := events
+		if served, _ := o.update([]byte(next), now); string(served) != next || events != before {
+			t.Fatalf("a refresh restored root1 or recorded it again (%d events, then %d)", before, events)
+		}
+	})
+}
+
+// sharedCAs is a store another replica owns: reads work, writes do not.
+type sharedCAs []UpstreamCA
+
+func (s sharedCAs) LoadUpstreamCAs(context.Context, string, string) ([]UpstreamCA, error) {
+	return s, nil
+}
+
+func (sharedCAs) SaveUpstreamCAs(context.Context, string, string, []UpstreamCA) error {
+	return ErrStoreNotLeader
 }

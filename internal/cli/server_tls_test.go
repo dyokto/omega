@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -454,5 +456,84 @@ func TestServerTLSGetCertificateDuringReload(t *testing.T) {
 		if len(c.Certificate) == 0 || c.PrivateKey == nil {
 			t.Fatal("GetCertificate returned an empty certificate")
 		}
+	}
+}
+
+// issueCA returns a CA certificate for key, signed by parent, or
+// self-signed when parent is nil.
+func issueCA(t *testing.T, name string, key *ecdsa.PrivateKey, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) *x509.Certificate {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	if parent == nil {
+		parent, parentKey = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// A backend such as aws-pca serves the issuing CA with the root above it.
+// Listing the issuing CA in --client-ca must not make the listener trust
+// that root, and with it every other CA under the root.
+func TestServerTLSDoesNotTakeAParentCAFromTheBundle(t *testing.T) {
+	keys := make([]*ecdsa.PrivateKey, 4)
+	for i := range keys {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = k
+	}
+	root := issueCA(t, "root", keys[0], nil, nil)
+	issuing := issueCA(t, "issuing", keys[1], root, keys[0])
+	next := issueCA(t, "next issuing", keys[2], root, keys[0])
+	alone := issueCA(t, "alone", keys[3], nil, nil)
+	renewed := issueCA(t, "alone", keys[3], nil, nil)
+
+	bundle := func(cas ...*x509.Certificate) []byte {
+		var out []byte
+		for _, c := range cas {
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name         string
+		file, bundle []byte
+		want         []*x509.Certificate
+	}{
+		{"root in the bundle only", bundle(issuing), bundle(issuing, root), []*x509.Certificate{issuing}},
+		{"next issuing CA under the same root", bundle(issuing), bundle(issuing, next, root), []*x509.Certificate{issuing, next}},
+		{"root listed in the file", bundle(root), bundle(issuing, root), []*x509.Certificate{issuing, root}},
+		{"root renewed with the same key", bundle(alone), bundle(alone, renewed), []*x509.Certificate{alone, renewed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certPath, keyPath, caPath := newRotatingCA(t).writeServerFiles(t.TempDir(), tc.file)
+			st, err := buildServerTLS(certPath, keyPath, caPath, false, func() []byte { return tc.bundle })
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := x509.NewCertPool()
+			for _, c := range tc.want {
+				want.AddCert(c)
+			}
+			if _, pool := st.current(); !pool.Equal(want) {
+				t.Errorf("client CAs differ from the %d expected", len(tc.want))
+			}
+		})
 	}
 }
