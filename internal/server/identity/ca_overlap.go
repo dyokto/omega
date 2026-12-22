@@ -85,10 +85,16 @@ type caOverlap struct {
 	// restoreCap bounds the keep time of a CA restored as published,
 	// to its row's save time plus the grace.
 	restoreCap map[[32]byte]time.Time
-	served     []byte
-	seq        atomic.Int64
-	hook       func(KeptCAEvent)
-	pending    []KeptCAEvent
+	// gone lists CAs that stopped being trusted since the last serve,
+	// and orphaned the kept CAs dropped because one of those was the
+	// last CA they had issued. An orphaned CA is not kept again unless
+	// the issuer publishes it.
+	gone     []goneCA
+	orphaned map[[32]byte]bool
+	served   []byte
+	seq      atomic.Int64
+	hook     func(KeptCAEvent)
+	pending  []KeptCAEvent
 
 	// store, once set, holds the state across restarts and replicas.
 	store atomic.Pointer[caStore]
@@ -108,6 +114,11 @@ type caStore struct {
 	backend     string
 }
 
+type goneCA struct {
+	cert   *x509.Certificate
+	reason string
+}
+
 type retiredCA struct {
 	cert   *x509.Certificate
 	keptAt time.Time
@@ -116,7 +127,7 @@ type retiredCA struct {
 
 // newCAOverlap keeps dropped CAs for grace; zero keeps none.
 func newCAOverlap(grace time.Duration) *caOverlap {
-	o := &caOverlap{grace: grace, current: map[[32]byte]*x509.Certificate{}, retired: map[[32]byte]retiredCA{}, distrusted: map[[32]byte]bool{}, restoreCap: map[[32]byte]time.Time{}}
+	o := &caOverlap{grace: grace, current: map[[32]byte]*x509.Certificate{}, retired: map[[32]byte]retiredCA{}, distrusted: map[[32]byte]bool{}, restoreCap: map[[32]byte]time.Time{}, orphaned: map[[32]byte]bool{}}
 	o.seq.Store(1)
 	return o
 }
@@ -293,10 +304,15 @@ func (o *caOverlap) mergeStoredLocked(stored []UpstreamCA, next map[[32]byte]*x5
 		if c.NotAfter.Before(until) {
 			until = c.NotAfter
 		}
-		if _, back := next[fp]; back || o.distrusted[fp] {
+		if _, back := next[fp]; back || o.orphaned[fp] {
+			continue
+		}
+		if o.distrusted[fp] {
+			o.gone = append(o.gone, goneCA{c, "distrusted"})
 			continue
 		}
 		if !now.Before(until) {
+			o.gone = append(o.gone, goneCA{c, "grace-ended"})
 			// Its grace ended while no Omega was running to drop it.
 			if first {
 				o.pending = append(o.pending, KeptCAEvent{Action: "dropped", Reason: "grace-ended", Subject: c.Subject.String(), Fingerprint: hex.EncodeToString(fp[:]), Until: until})
@@ -328,7 +344,15 @@ func (o *caOverlap) retireLocked(prev, next map[[32]byte]*x509.Certificate, now 
 	for fp, c := range prev {
 		// A CA that has already expired, or that the operator
 		// distrusted, is not worth keeping.
-		if _, still := next[fp]; still || !c.NotAfter.After(now) || o.distrusted[fp] {
+		if _, still := next[fp]; still || o.orphaned[fp] {
+			continue
+		}
+		if o.distrusted[fp] {
+			o.gone = append(o.gone, goneCA{c, "distrusted"})
+			continue
+		}
+		if !c.NotAfter.After(now) {
+			o.gone = append(o.gone, goneCA{c, "grace-ended"})
 			continue
 		}
 		if _, kept := o.retired[fp]; kept {
@@ -373,6 +397,9 @@ func (o *caOverlap) update(fetched []byte, now time.Time) ([]byte, error) {
 	}
 	o.retireLocked(prev, next, now)
 	clear(o.restoreCap)
+	for fp := range next {
+		delete(o.orphaned, fp)
+	}
 	for fp := range o.retired {
 		if _, back := next[fp]; back {
 			o.drop(fp, "republished")
@@ -411,7 +438,8 @@ func (o *caOverlap) serve(now time.Time) []byte {
 // distrust replaces the set of CAs the operator has distrusted: any of
 // them kept from a rotation is dropped at once and never kept again. A
 // CA the issuer still publishes is the issuer's to withdraw, so it stays.
-// It returns how many kept CAs it dropped.
+// It returns how many of the listed CAs were kept; the kept CAs above
+// them are dropped too, see dropOrphansLocked.
 func (o *caOverlap) distrust(fps [][32]byte, now time.Time) int {
 	o.mu.Lock()
 	defer o.unlock()
@@ -421,6 +449,7 @@ func (o *caOverlap) distrust(fps [][32]byte, now time.Time) int {
 		o.distrusted[fp] = true
 		if _, kept := o.retired[fp]; kept {
 			slog.Warn("identity: dropped a kept CA the operator distrusted", "subject", o.retired[fp].cert.Subject.String(), "fingerprint", hex.EncodeToString(fp[:]))
+			o.gone = append(o.gone, goneCA{o.retired[fp].cert, "distrusted"})
 			o.drop(fp, "distrusted")
 			n++
 		}
@@ -431,13 +460,58 @@ func (o *caOverlap) distrust(fps [][32]byte, now time.Time) int {
 	return n
 }
 
+// dropOrphansLocked drops each kept CA that issued a CA in gone and no
+// CA still served, up the chain. A root kept for an issuing CA that is
+// no longer trusted would still verify that CA, and any other CA under
+// the root.
+func (o *caOverlap) dropOrphansLocked() {
+	for len(o.gone) > 0 {
+		g := o.gone[0]
+		o.gone = o.gone[1:]
+		for fp, r := range o.retired {
+			if !CAIssued(r.cert, g.cert) || o.issuedServedLocked(r.cert) {
+				continue
+			}
+			slog.Warn("identity: dropped a kept CA whose issued CA is no longer trusted", "subject", r.cert.Subject.String(), "fingerprint", hex.EncodeToString(fp[:]))
+			o.gone = append(o.gone, goneCA{r.cert, g.reason})
+			o.orphaned[fp] = true
+			o.drop(fp, g.reason)
+		}
+	}
+}
+
+func (o *caOverlap) issuedServedLocked(parent *x509.Certificate) bool {
+	for _, c := range o.current {
+		if CAIssued(parent, c) {
+			return true
+		}
+	}
+	for _, r := range o.retired {
+		if CAIssued(parent, r.cert) {
+			return true
+		}
+	}
+	return false
+}
+
+// CAIssued reports whether parent issued the CA certificate child. A CA
+// renewed with the same name and key is the same CA, not one it issued.
+func CAIssued(parent, child *x509.Certificate) bool {
+	if bytes.Equal(child.RawSubject, parent.RawSubject) && bytes.Equal(child.RawSubjectPublicKeyInfo, parent.RawSubjectPublicKeyInfo) {
+		return false
+	}
+	return bytes.Equal(child.RawIssuer, parent.RawSubject) && child.CheckSignatureFrom(parent) == nil
+}
+
 func (o *caOverlap) serveLocked(now time.Time) []byte {
 	for fp, r := range o.retired {
 		if !now.Before(r.until) {
 			slog.Info("identity: stopped trusting a CA the issuer rotated out", "subject", r.cert.Subject.String())
+			o.gone = append(o.gone, goneCA{r.cert, "grace-ended"})
 			o.drop(fp, "grace-ended")
 		}
 	}
+	o.dropOrphansLocked()
 	// The issuer's own order first (step-ca pins its first root), then
 	// the kept CAs in a stable order, so an unchanged set serves the same
 	// bytes and does not move spiffe_sequence. Only certificates that

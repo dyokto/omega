@@ -48,7 +48,7 @@ Harder:
 
 - A split deployment runs two servers, two stores and two audit chains. A SIEM that wants one view reads both forwarders.
 - Policies that gate token exchange or the ID-JAG grant on a split identity role cannot use domains or groups; the role refuses them, so a policy set moved from the combined server may need rewriting against SPIFFE IDs.
-- The policy role trusts callers through `--client-ca`, read once at startup as on the combined server. When the identity role's CA rotates, or a CA is dropped after a compromise, the file has to be updated and the policy role restarted.
+- The policy role trusts exactly its `--client-ca` file. When the identity role's CA rotates, or a CA is dropped after a compromise, the file has to be updated and the policy role sent `SIGHUP`.
 - `--ui-proxy` is not available in a split deployment.
 
 New obligations:

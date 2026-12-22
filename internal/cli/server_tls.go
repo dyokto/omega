@@ -10,6 +10,8 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+
+	"github.com/dyokto/omega/internal/server/identity"
 )
 
 // serverTLS is the listener's TLS material. The keypair and --client-ca
@@ -189,14 +191,10 @@ func (s *serverTLS) current() (tls.Certificate, *x509.CertPool) {
 	return s.cert, s.pool
 }
 
-// issuedAnother reports whether c issued another CA in cas. A CA renewed
-// with the same name and key is the same CA, not one c issued.
+// issuedAnother reports whether c issued another CA in cas.
 func issuedAnother(c *x509.Certificate, cas []*x509.Certificate) bool {
 	for _, o := range cas {
-		if bytes.Equal(o.RawSubject, c.RawSubject) && bytes.Equal(o.RawSubjectPublicKeyInfo, c.RawSubjectPublicKeyInfo) {
-			continue
-		}
-		if bytes.Equal(o.RawIssuer, c.RawSubject) && o.CheckSignatureFrom(c) == nil {
+		if identity.CAIssued(c, o) {
 			return true
 		}
 	}

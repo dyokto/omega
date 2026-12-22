@@ -804,12 +804,13 @@ func TestAWSPCAKeepsTheRotatedOutCATrusted(t *testing.T) {
 		t.Fatalf("spiffe_sequence after rotation: %d", seq())
 	}
 
-	// The operator distrusts the old issuing CA: it leaves the bundle at once.
+	// The operator distrusts the old issuing CA: it leaves the bundle at
+	// once, with the root kept for it.
 	if n := keeper.DistrustCAs([][32]byte{sha256.Sum256(f.subCert.Raw)}); n != 1 {
 		t.Fatalf("DistrustCAs dropped %d, want 1", n)
 	}
-	if strings.Contains(string(a.BundlePEM()), string(f.subPEM)) {
-		t.Fatal("distrusted CA is still served")
+	if got := string(a.BundlePEM()); got != string(next) {
+		t.Fatalf("after the distrust only the new CA is served, got %d certs", strings.Count(got, "BEGIN CERTIFICATE"))
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -822,8 +823,8 @@ func TestAWSPCAKeepsTheRotatedOutCATrusted(t *testing.T) {
 			dropped++
 		}
 	}
-	if kept != 2 || dropped != 1 {
-		t.Fatalf("kept-CA events: %d kept, %d dropped; want 2 and 1", kept, dropped)
+	if kept != 2 || dropped != 2 {
+		t.Fatalf("kept-CA events: %d kept, %d dropped; want 2 and 2", kept, dropped)
 	}
 }
 
