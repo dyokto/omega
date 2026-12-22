@@ -45,9 +45,7 @@ export function upstreamConfig(): UpstreamConfig {
 }
 
 export type AuthState =
-  | { kind: "off" }
-  | { kind: "error"; error: string }
-  | { kind: "on"; config: AuthConfig };
+  { kind: "off" } | { kind: "error"; error: string } | { kind: "on"; config: AuthConfig };
 
 export function authState(): AuthState {
   const issuer = env("OMEGA_UI_OIDC_ISSUER");
