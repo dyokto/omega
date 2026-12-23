@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-24
+
+Node agents enroll with a join token, an EC2 instance identity document or an Azure managed identity, and can obtain workload SVIDs from a server that runs with `--require-auth`. A distrusted upstream CA's root now leaves the trust bundle. Read "Changed" before upgrading.
+
 ### Added
 
 - **Helm chart: HTTPS and client-certificate authentication** ([charts/omega/README.md](charts/omega/README.md#tls-and-client-certificates), [`examples/kind-mtls`](examples/kind-mtls/)). `server.tls` mounts a serving certificate from a Secret or a cert-manager `Certificate` the chart creates, `server.tls.clientCA`, `server.requireAuth` and `server.clientCertOptional` pass `--client-ca`, `--require-auth` and `--client-cert-optional`, and the probes use HTTPS, or a TCP check when every handshake needs a client certificate. Until now the chart could not run the server with TLS, because the probes spoke plain HTTP and there was no way to mount the certificates. The chart refuses settings the server or agent would reject.
@@ -1132,7 +1136,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/dyokto/omega/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/dyokto/omega/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/dyokto/omega/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/dyokto/omega/compare/v0.15.2...v0.16.0
