@@ -34,6 +34,9 @@ export default defineConfig({
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary' } },
         { tag: 'link', attrs: { rel: 'alternate', type: 'text/markdown', href: `${base}/llms.txt`, title: 'llms.txt' } },
         { tag: 'script', attrs: { src: `${base}/site.js`, defer: true } },
+        // Page views, counted without cookies. Every site shares one GoatCounter account, so the host goes into the path.
+        { tag: 'script', content: 'window.goatcounter = { path: (p) => location.host + p };' },
+        { tag: 'script', attrs: { async: true, 'data-goatcounter': 'https://kanywst.goatcounter.com/count', src: 'https://gc.zgo.at/count.js' } },
       ],
       social: [{ icon: 'github', label: 'GitHub', href: `https://github.com/${site.owner}/${site.name}` }],
       customCss: [
