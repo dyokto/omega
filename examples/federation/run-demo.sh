@@ -49,9 +49,10 @@ omega server \
 echo $! >"$DEMO_DIR/beta-server.pid"
 
 # The west region serves the same trust domain with the same CA: copy
-# east's CA once east has written it.
+# east's CA once east has written it. ca.crt is written after ca.key, so
+# wait for ca.crt: a copy with only the key makes west exit at startup.
 for _ in $(seq 1 100); do
-	[[ -f "$DEMO_DIR/beta/ca/ca.key" ]] && break
+	[[ -f "$DEMO_DIR/beta/ca/ca.crt" ]] && break
 	sleep 0.1
 done
 cp -R "$DEMO_DIR/beta/ca" "$DEMO_DIR/beta-west/ca"
