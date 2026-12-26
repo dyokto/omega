@@ -13,6 +13,7 @@ changes (see [SECURITY.md](SECURITY.md)).
 - **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
 - **The agent keyed the JWT bundle by `omega.local` whatever the trust domain.** With any other `--trust-domain`, a workload that fetched the JWT bundle over the Workload API found none for the trust domain of the JWT-SVIDs it verifies. The agent now uses the trust domain of its own SVID, or of `--map` or `--k8s-workload-svid-template` when it has none.
 - **`POST /v1/oidc/exchange` reported a longer `expires_in` than the token has.** A JWT-SVID lives at most 24 hours, but for an ID token valid for longer the response and the audit row gave the ID token's remaining lifetime, so a client could keep using a token that had expired.
+- **Renaming a pushed group from Okta failed.** Okta sends the group's `id` beside the new `displayName` in a `PATCH` without a path, and Omega answered `400 invalidPath`, so the group kept its old name. An `id` equal to the group's is now accepted.
 
 ## [0.18.0] - 2026-12-24
 
