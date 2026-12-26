@@ -509,3 +509,41 @@ func TestSCIMExternalIDIsUniquePerProvider(t *testing.T) {
 		t.Fatalf("two users on one externalId would share a SPIFFE ID: %d %v", code, body)
 	}
 }
+
+// Okta renames a pushed group with a PATCH that has no path and repeats
+// the group's id in the value.
+func TestSCIMGroupRenameRepeatingTheID(t *testing.T) {
+	e := newSCIMEnv(t)
+	_, u := e.do(t, "POST", "/Users", map[string]any{"userName": "alice", "externalId": "00u1"})
+	_, g := e.do(t, "POST", "/Groups", map[string]any{"displayName": "Old", "members": []map[string]string{{"value": u["id"].(string)}}})
+	gID := g["id"].(string)
+
+	rename := func(id string) (int, map[string]any) {
+		return e.do(t, "PATCH", "/Groups/"+gID, patchOp(map[string]any{"op": "replace", "value": map[string]any{"id": id, "displayName": "Engineering"}}))
+	}
+	if code, body := rename("another-group"); code != http.StatusBadRequest || body["scimType"] != "mutability" {
+		t.Errorf("changing the id: %d %v, want 400 mutability", code, body)
+	}
+	if code, body := rename(gID); code != http.StatusOK || body["displayName"] != "Engineering" {
+		t.Fatalf("rename: %d %v", code, body)
+	}
+	if !e.mayDeploy(t, "spiffe://omega.local/humans/corp/00u1") {
+		t.Error("the member is not in the renamed group")
+	}
+}
+
+// displayName is declared caseExact false, and Omega refuses a second
+// group whose name differs only in case, so the filter a provider uses to
+// find the group before creating it must ignore case too.
+func TestSCIMGroupFilterIgnoresCase(t *testing.T) {
+	e := newSCIMEnv(t)
+	e.do(t, "POST", "/Groups", map[string]any{"displayName": "Engineering"})
+	if code, _ := e.do(t, "POST", "/Groups", map[string]any{"displayName": "engineering"}); code != http.StatusConflict {
+		t.Fatalf("create differing in case: %d, want 409", code)
+	}
+	for filter, want := range map[string]float64{`displayName eq "engineering"`: 1, `displayName eq "Engineering"`: 1, `displayName eq "engineer"`: 0} {
+		if code, list := e.do(t, "GET", "/Groups?filter="+url.QueryEscape(filter), nil); code != http.StatusOK || list["totalResults"] != want {
+			t.Errorf("%s: %d %v, want %v results", filter, code, list, want)
+		}
+	}
+}

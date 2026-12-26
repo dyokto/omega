@@ -97,22 +97,18 @@ func generateFixtureJWKS(t *testing.T) string {
 		enc.EncodeToString(point[1:33]), enc.EncodeToString(point[33:65]))
 }
 
-func TestCachedFetchJWTBundle_CacheHitsAvoidHTTP(t *testing.T) {
+func TestCachedJWKS_CacheHitsAvoidHTTP(t *testing.T) {
 	fixtureJWKS := generateFixtureJWKS(t)
 	cp := newControlPlaneFixture(t, fixtureJWKS, generateFixtureBundlePEM(t))
 	s := NewServer(cp.server.URL, nil)
 
-	// First call: cache miss. Both /v1/jwt/bundle (for the JWKS)
-	// AND /v1/bundle (for the trust-domain probe) get hit once.
-	body1, td1, err := s.cachedFetchJWTBundle(context.Background())
+	// First call: cache miss.
+	snap, err := s.cachedJWKS(context.Background())
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
-	if string(body1) != fixtureJWKS {
-		t.Errorf("body: got %q", string(body1))
-	}
-	if td1 == "" {
-		t.Errorf("trust domain: empty")
+	if string(snap.raw) != fixtureJWKS {
+		t.Errorf("body: got %q", string(snap.raw))
 	}
 	if got := cp.jwtBundleHits.Load(); got != 1 {
 		t.Errorf("after first call: jwt-bundle hits = %d, want 1", got)
@@ -120,7 +116,7 @@ func TestCachedFetchJWTBundle_CacheHitsAvoidHTTP(t *testing.T) {
 
 	// Subsequent calls within the TTL hit the cache, no HTTP.
 	for i := range 5 {
-		if _, _, err := s.cachedFetchJWTBundle(context.Background()); err != nil {
+		if _, err := s.cachedJWKS(context.Background()); err != nil {
 			t.Fatalf("hot call %d: %v", i, err)
 		}
 	}
@@ -129,7 +125,7 @@ func TestCachedFetchJWTBundle_CacheHitsAvoidHTTP(t *testing.T) {
 	}
 }
 
-func TestCachedFetchJWTBundle_RefreshesAfterTTL(t *testing.T) {
+func TestCachedJWKS_RefreshesAfterTTL(t *testing.T) {
 	fixtureJWKS := generateFixtureJWKS(t)
 	cp := newControlPlaneFixture(t, fixtureJWKS, generateFixtureBundlePEM(t))
 	s := NewServer(cp.server.URL, nil)
@@ -140,7 +136,7 @@ func TestCachedFetchJWTBundle_RefreshesAfterTTL(t *testing.T) {
 	current := base
 	s.now = func() time.Time { return current }
 
-	if _, _, err := s.cachedFetchJWTBundle(context.Background()); err != nil {
+	if _, err := s.cachedJWKS(context.Background()); err != nil {
 		t.Fatalf("warm-up: %v", err)
 	}
 	if got := cp.jwtBundleHits.Load(); got != 1 {
@@ -149,7 +145,7 @@ func TestCachedFetchJWTBundle_RefreshesAfterTTL(t *testing.T) {
 
 	// Cache still valid - no new fetch.
 	current = base.Add(jwksCacheTTL - time.Second)
-	if _, _, err := s.cachedFetchJWTBundle(context.Background()); err != nil {
+	if _, err := s.cachedJWKS(context.Background()); err != nil {
 		t.Fatalf("pre-expiry: %v", err)
 	}
 	if got := cp.jwtBundleHits.Load(); got != 1 {
@@ -158,7 +154,7 @@ func TestCachedFetchJWTBundle_RefreshesAfterTTL(t *testing.T) {
 
 	// Past the TTL - should re-fetch.
 	current = base.Add(jwksCacheTTL + time.Second)
-	if _, _, err := s.cachedFetchJWTBundle(context.Background()); err != nil {
+	if _, err := s.cachedJWKS(context.Background()); err != nil {
 		t.Fatalf("post-expiry: %v", err)
 	}
 	if got := cp.jwtBundleHits.Load(); got != 2 {
@@ -166,7 +162,7 @@ func TestCachedFetchJWTBundle_RefreshesAfterTTL(t *testing.T) {
 	}
 }
 
-func TestCachedFetchJWTBundle_ErrorIsNotCached(t *testing.T) {
+func TestCachedJWKS_ErrorIsNotCached(t *testing.T) {
 	hits := atomic.Int64{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -175,13 +171,13 @@ func TestCachedFetchJWTBundle_ErrorIsNotCached(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	s := NewServer(srv.URL, nil)
-	if _, _, err := s.cachedFetchJWTBundle(context.Background()); err == nil {
+	if _, err := s.cachedJWKS(context.Background()); err == nil {
 		t.Fatal("expected error on first call")
 	}
 	// A failed fetch must not populate the cache; the next call
 	// has to try again, otherwise a single blip would render
 	// ValidateJWTSVID permanently broken until the agent restarts.
-	if _, _, err := s.cachedFetchJWTBundle(context.Background()); err == nil {
+	if _, err := s.cachedJWKS(context.Background()); err == nil {
 		t.Fatal("expected error on second call too")
 	}
 	if got := hits.Load(); got < 2 {

@@ -134,6 +134,8 @@ func (s *Server) exchangeOIDC(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// Issuance caps the lifetime, so report what the token carries.
+	expiresIn := int(svid.ExpiresAt.Sub(svid.IssuedAt) / time.Second)
 	metrics.SVIDIssued.WithLabelValues("jwt-oidc").Inc()
 	s.audit(r.Context(), storage.AuditEvent{
 		Kind:     "oidc.exchange",
@@ -144,7 +146,7 @@ func (s *Server) exchangeOIDC(w http.ResponseWriter, r *http.Request) {
 			"upstream_sub": claims.Subject,
 			"upstream_iss": claims.Issuer,
 			"audience":     req.Audience,
-			"expires_in":   int(ttl / time.Second),
+			"expires_in":   expiresIn,
 			"kid":          svid.KeyID,
 		}),
 	})
@@ -153,7 +155,7 @@ func (s *Server) exchangeOIDC(w http.ResponseWriter, r *http.Request) {
 		TokenType:   "Bearer",
 		SPIFFEID:    id.String(),
 		Audience:    svid.Audience,
-		ExpiresIn:   int(ttl / time.Second),
+		ExpiresIn:   expiresIn,
 		KeyID:       svid.KeyID,
 		IDP:         claims.IDPName,
 	})

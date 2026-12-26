@@ -312,7 +312,7 @@ func (t *SCIMTx) ListGroups(attr, value string, offset, limit int, withMembers b
 	case "":
 		return t.listGroups("", nil, offset, limit, withMembers)
 	case "displayName":
-		return t.listGroups(` AND display_name = ?`, []any{value}, offset, limit, withMembers)
+		return t.listGroups(` AND LOWER(display_name) = LOWER(?)`, []any{value}, offset, limit, withMembers)
 	case "externalId":
 		return t.listGroups(` AND external_id = ?`, []any{value}, offset, limit, withMembers)
 	}
