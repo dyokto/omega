@@ -745,8 +745,12 @@ func certThumbprintS256(certDER []byte) string {
 // pemCertsToDER returns every certificate in raw as concatenated DER, the
 // form the Workload API carries chains and bundles in, and the first one
 // parsed. A bundle holds more than one CA during a CA rotation, or when
-// the issuer publishes its chain.
+// the issuer publishes its chain. An SVID comes leaf first, so first is the
+// leaf. A damaged block, or one that is not a certificate, is an error: a
+// bundle is not served with CAs missing.
 func pemCertsToDER(raw []byte) (der []byte, first *x509.Certificate, err error) {
+	// pem.Decode skips a block it cannot decode, so count them up front.
+	want, got := bytes.Count(raw, []byte("-----BEGIN ")), 0
 	for {
 		var block *pem.Block
 		block, raw = pem.Decode(raw)
@@ -754,7 +758,7 @@ func pemCertsToDER(raw []byte) (der []byte, first *x509.Certificate, err error) 
 			break
 		}
 		if block.Type != "CERTIFICATE" {
-			continue
+			return nil, nil, fmt.Errorf("unexpected PEM block %q", block.Type)
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
@@ -764,9 +768,13 @@ func pemCertsToDER(raw []byte) (der []byte, first *x509.Certificate, err error) 
 			first = cert
 		}
 		der = append(der, block.Bytes...)
+		got++
 	}
 	if first == nil {
 		return nil, nil, errors.New("no PEM certificate")
+	}
+	if got != want {
+		return nil, nil, fmt.Errorf("decoded %d of %d PEM blocks", got, want)
 	}
 	return der, first, nil
 }
