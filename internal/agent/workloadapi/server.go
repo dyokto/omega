@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -106,6 +107,12 @@ const svidRefreshTimeout = 10 * time.Second
 // happens after a workload restart.
 const jwksCacheTTL = time.Minute
 
+// bundlePollInterval is how often an open bundle stream looks for a
+// changed bundle, and how long the X.509 bundles are cached. The streams
+// of one agent share the caches, so it asks the control plane once per
+// interval however many workloads are connected.
+const bundlePollInterval = jwksCacheTTL
+
 type Server struct {
 	workloadpb.UnimplementedSpiffeWorkloadAPIServer
 	serverURL string
@@ -122,12 +129,18 @@ type Server struct {
 	httpClient  *http.Client
 	now         func() time.Time
 	svidRetry   time.Duration
+	bundlePoll  time.Duration
 
 	// cache holds one SVID per attested identity: "uid:<n>" for the UID
 	// mapping, "id:<spiffe-id>" for the workload attestor, whose
 	// workloads with the same SPIFFE ID share one SVID.
 	mu    sync.Mutex
 	cache map[string]*svidEntry
+
+	// bundlesMu guards the last X.509 bundles the control plane gave.
+	bundlesMu     sync.Mutex
+	bundles       map[string][]byte
+	bundlesExpiry time.Time
 
 	// jwksMu guards `jwks`. Released across the control-plane fetch
 	// in cachedJWKS, mirroring the getOrRefresh pattern below: the
@@ -168,6 +181,7 @@ func NewServer(serverURL string, mapping Mapping) *Server {
 		httpClient: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
 		now:        time.Now,
 		svidRetry:  svidRetryInterval,
+		bundlePoll: bundlePollInterval,
 		cache:      map[string]*svidEntry{},
 	}
 }
@@ -280,18 +294,72 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 func (s *Server) FetchX509Bundles(_ *workloadpb.X509BundlesRequest, stream workloadpb.SpiffeWorkloadAPI_FetchX509BundlesServer) error {
 	ctx := stream.Context()
+	var sent map[string][]byte
+	for {
+		bundles, err := s.x509Bundles(ctx)
+		if err != nil && sent == nil {
+			return err
+		}
+		// On a later failure the workload keeps the bundles it has.
+		if err == nil && (sent == nil || !maps.EqualFunc(bundles, sent, bytes.Equal)) {
+			if err := stream.Send(&workloadpb.X509BundlesResponse{Bundles: bundles}); err != nil {
+				return err
+			}
+			sent = bundles
+		}
+		if !sleep(ctx, s.bundlePoll) {
+			return nil
+		}
+	}
+}
+
+// x509Bundles returns the bundle of every trust domain, at most
+// bundlePoll old while the control plane answers, and else the last ones
+// it gave, however old: workloads on an open stream hold them anyway, and
+// without them could verify no peer. A CA distrusted during an outage thus
+// stays trusted until the control plane answers.
+func (s *Server) x509Bundles(ctx context.Context) (map[string][]byte, error) {
+	s.bundlesMu.Lock()
+	last, expiry := s.bundles, s.bundlesExpiry
+	s.bundlesMu.Unlock()
+	if last != nil && s.now().Before(expiry) {
+		return last, nil
+	}
 	bundles, err := s.fetchFederationBundles(ctx)
 	if err != nil {
+		if last != nil && !errors.Is(err, errNoFederation) {
+			return s.keepBundles(last, err), nil
+		}
 		// Older control plane without /v1/federation/bundles: fall back
 		// to the single-domain /v1/bundle source so non-federated agents
-		// keep working.
+		// keep working. Also when the federated bundles cannot be read
+		// and none were before, but then ask for them again next time.
 		bundleDER, ferr := s.fetchBundle(ctx)
 		if ferr != nil {
-			return ferr
+			if last != nil {
+				return s.keepBundles(last, ferr), nil
+			}
+			return nil, ferr
 		}
 		bundles = map[string][]byte{s.trustDomain: bundleDER}
+		if !errors.Is(err, errNoFederation) {
+			return bundles, nil
+		}
 	}
-	return stream.Send(&workloadpb.X509BundlesResponse{Bundles: bundles})
+	s.bundlesMu.Lock()
+	s.bundles, s.bundlesExpiry = bundles, s.now().Add(s.bundlePoll)
+	s.bundlesMu.Unlock()
+	return bundles, nil
+}
+
+// keepBundles puts off the next request by bundlePoll, so that all streams
+// together still ask once per interval while the control plane fails.
+func (s *Server) keepBundles(last map[string][]byte, err error) map[string][]byte {
+	slog.Warn("workload api: refreshing the trust bundles failed; serving the last ones", "err", err)
+	s.bundlesMu.Lock()
+	defer s.bundlesMu.Unlock()
+	s.bundlesExpiry = s.now().Add(s.bundlePoll)
+	return last
 }
 
 // FetchJWTSVID issues a single JWT-SVID for the attested peer and the
@@ -354,18 +422,29 @@ func (s *Server) FetchJWTSVID(ctx context.Context, req *workloadpb.JWTSVIDReques
 	}, nil
 }
 
-// FetchJWTBundles streams the JWKS bundle for the trust domain, fetched
-// from the control plane. The current implementation sends one snapshot
-// and closes; long-polling for rotation is a planned follow-up.
+// FetchJWTBundles sends the control plane's JWKS, keyed by the trust domain,
+// and again when it changes, until the workload closes the stream.
 func (s *Server) FetchJWTBundles(_ *workloadpb.JWTBundlesRequest, stream workloadpb.SpiffeWorkloadAPI_FetchJWTBundlesServer) error {
 	ctx := stream.Context()
-	snap, err := s.cachedJWKS(ctx)
-	if err != nil {
-		return err
+	var sent []byte
+	for {
+		snap, err := s.cachedJWKS(ctx)
+		if err != nil && sent == nil {
+			return err
+		}
+		// On a later failure the workload keeps the bundle it has.
+		if err == nil && !bytes.Equal(snap.raw, sent) {
+			if err := stream.Send(&workloadpb.JWTBundlesResponse{
+				Bundles: map[string][]byte{"spiffe://" + s.trustDomain: snap.raw},
+			}); err != nil {
+				return err
+			}
+			sent = snap.raw
+		}
+		if !sleep(ctx, s.bundlePoll) {
+			return nil
+		}
 	}
-	return stream.Send(&workloadpb.JWTBundlesResponse{
-		Bundles: map[string][]byte{"spiffe://" + s.trustDomain: snap.raw},
-	})
 }
 
 // ValidateJWTSVID verifies the token locally against the JWKS pulled
@@ -547,11 +626,16 @@ func (s *Server) fetchFederationBundles(ctx context.Context) (map[string][]byte,
 	for td, pemStr := range out.TrustDomains {
 		der, _, err := pemCertsToDER([]byte(pemStr))
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "federation: trust domain %q: %v", td, err)
+			// One peer's bad bundle must not withhold the others.
+			slog.Warn("workload api: leaving out a trust domain whose bundle cannot be read", "trust_domain", td, "err", err)
+			continue
 		}
 		bundles[td] = der
 	}
 	if len(bundles) == 0 {
+		if len(out.TrustDomains) > 0 {
+			return nil, status.Error(codes.Internal, "federation: no trust domain's bundle can be read")
+		}
 		return nil, errNoFederation
 	}
 	return bundles, nil

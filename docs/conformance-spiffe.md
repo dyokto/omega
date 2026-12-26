@@ -33,10 +33,10 @@ Spec versions audited:
 | --- | --- | --- | --- |
 | 3 | Workload API is a gRPC service over a UDS | implemented | `omega agent` serves `SpiffeWorkloadAPI` over `--socket` (default `/tmp/omega-agent.sock`); `peercred` attestor maps caller UID to SPIFFE ID; on Linux `--k8s-workload-attestor` maps a pod's process to its pod's SPIFFE ID |
 | 4.1 | `FetchX509SVID` streaming RPC | implemented | `internal/agent/workloadapi/server.go`; while the control plane cannot issue a new SVID the agent serves the cached one until it expires, unless issuance was refused. That includes an SVID from a CA distrusted during the outage |
-| 4.2 | `FetchX509Bundles` streaming RPC | implemented | streams updates when the local trust bundle changes |
+| 4.2 | `FetchX509Bundles` streaming RPC | implemented | sends every trust domain's bundle, and again within a minute of a change; while the control plane is unreachable the stream stays open and the last bundles keep serving |
 | 4.3 | `FetchJWTSVID` unary RPC with audience | implemented | forwards to the control plane's `POST /v1/svid/jwt` |
 | 4.4 | `ValidateJWTSVID` unary RPC | implemented | `internal/agent/workloadapi/server.go` `ValidateJWTSVID`; the agent verifies the token locally against the JWKS cached from the control plane (1-minute TTL; both the raw bytes and the parsed `map[kid]*ecdsa.PublicKey` are kept, so a hot validation path avoids both the `GET /v1/jwt/bundle` and the JSON+curve-point re-parse) |
-| 4.5 | `FetchJWTBundles` streaming RPC | implemented | exposes the JWKS under the trust domain of the agent's own SVID, else of the identities it is configured to request |
+| 4.5 | `FetchJWTBundles` streaming RPC | implemented | exposes the JWKS under the trust domain of the agent's own SVID, else of the identities it is configured to request, and sends it again within a minute of a change |
 | 5 | Security: agent authenticates the caller via OS-level metadata | implemented | `SO_PEERCRED` on Linux; documented residual risk in `docs/threat-model.md` §S1 |
 | 6 | Workload identity is asserted by an SVID | implemented | every fetch returns at least one SPIFFE ID |
 

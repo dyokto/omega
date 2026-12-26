@@ -19,6 +19,8 @@ changes (see [SECURITY.md](SECURITY.md)).
 - **`POST /v1/oidc/exchange` reported a longer `expires_in` than the token has.** A JWT-SVID lives at most 24 hours, but for an ID token valid for longer the response and the audit row gave the ID token's remaining lifetime, so a client could keep using a token that had expired.
 - **Renaming a pushed group from Okta failed.** Okta sends the group's `id` beside the new `displayName` in a `PATCH` without a path, and Omega answered `400 invalidPath`, so the group kept its old name. An `id` equal to the group's is now accepted.
 - **The SCIM group filter `displayName eq` was case-sensitive**, although the served schema declares `caseExact: false`. A provider looking for `engineering` did not find `Engineering`, and then got `409` creating it.
+- **`FetchX509Bundles` and `FetchJWTBundles` sent the bundles once and closed the stream.** A workload saw a CA rotation only when it reconnected. The streams now stay open and carry a change within a minute. While the control plane fails, a workload keeps the bundles it has; before, an error on the federated bundles left it with its own trust domain's alone. A trust domain whose bundle cannot be read is left out with a warning.
+- **`--azure-msi-attest` read a tenant's OpenID Connect metadata only once**, so a `jwks_uri` that moved was not followed until a restart. It is now read again after a day.
 
 ## [0.18.0] - 2026-12-24
 

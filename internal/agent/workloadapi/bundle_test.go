@@ -1,6 +1,7 @@
 package workloadapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,13 +25,15 @@ import (
 // x509BundlesStream records what FetchX509Bundles sends.
 type x509BundlesStream struct {
 	grpc.ServerStream
-	ctx  context.Context
-	sent []*workloadpb.X509BundlesResponse
+	ctx    context.Context
+	sent   []*workloadpb.X509BundlesResponse
+	onSend func(n int)
 }
 
 func (s *x509BundlesStream) Context() context.Context { return s.ctx }
 func (s *x509BundlesStream) Send(r *workloadpb.X509BundlesResponse) error {
 	s.sent = append(s.sent, r)
+	s.onSend(len(s.sent))
 	return nil
 }
 
@@ -62,7 +66,9 @@ func TestX509BundlesCarryEveryCA(t *testing.T) {
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 
-			stream := &x509BundlesStream{ctx: t.Context()}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stream := &x509BundlesStream{ctx: ctx, onSend: func(int) { cancel() }}
 			if err := NewServer(srv.URL, nil).FetchX509Bundles(&workloadpb.X509BundlesRequest{}, stream); err != nil {
 				t.Fatal(err)
 			}
@@ -146,13 +152,15 @@ func TestPEMCertsToDERRejectsWhatIsNotACertificate(t *testing.T) {
 
 type jwtBundlesStream struct {
 	grpc.ServerStream
-	ctx  context.Context
-	sent []*workloadpb.JWTBundlesResponse
+	ctx    context.Context
+	sent   []*workloadpb.JWTBundlesResponse
+	onSend func(n int)
 }
 
 func (s *jwtBundlesStream) Context() context.Context { return s.ctx }
 func (s *jwtBundlesStream) Send(r *workloadpb.JWTBundlesResponse) error {
 	s.sent = append(s.sent, r)
+	s.onSend(len(s.sent))
 	return nil
 }
 
@@ -162,18 +170,195 @@ func TestBundlesAreKeyedByTheConfiguredTrustDomain(t *testing.T) {
 	cp := newControlPlaneFixture(t, generateFixtureJWKS(t), generateFixtureBundlePEM(t))
 	s := NewServer(cp.server.URL, nil).WithTrustDomain("prod.example")
 
-	jwtStream := &jwtBundlesStream{ctx: t.Context()}
+	jwtCtx, cancelJWT := context.WithCancel(t.Context())
+	defer cancelJWT()
+	jwtStream := &jwtBundlesStream{ctx: jwtCtx, onSend: func(int) { cancelJWT() }}
 	if err := s.FetchJWTBundles(&workloadpb.JWTBundlesRequest{}, jwtStream); err != nil {
 		t.Fatal(err)
 	}
 	if got := jwtStream.sent[0].Bundles; len(got) != 1 || got["spiffe://prod.example"] == nil {
 		t.Errorf("JWT bundles = %v, want one under spiffe://prod.example", got)
 	}
-	x509Stream := &x509BundlesStream{ctx: t.Context()}
+	x509Ctx, cancelX509 := context.WithCancel(t.Context())
+	defer cancelX509()
+	x509Stream := &x509BundlesStream{ctx: x509Ctx, onSend: func(int) { cancelX509() }}
 	if err := s.FetchX509Bundles(&workloadpb.X509BundlesRequest{}, x509Stream); err != nil {
 		t.Fatal(err)
 	}
 	if got := x509Stream.sent[0].Bundles; len(got) != 1 || got["prod.example"] == nil {
 		t.Errorf("X.509 bundles = %v, want one under prod.example", got)
+	}
+}
+
+// A workload holds one bundle stream open for its lifetime, so a CA
+// rotation has to reach it there. A failing control plane must neither
+// end the stream nor shrink the set to the agent's own trust domain.
+func TestX509BundlesStreamFollowsChanges(t *testing.T) {
+	first, second := generateFixtureBundlePEM(t), generateFixtureBundlePEM(t)
+	peer := generateFixtureBundlePEM(t)
+	var step, failures atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/federation/bundles", func(w http.ResponseWriter, _ *http.Request) {
+		own := first
+		if step.Load() == 1 {
+			if failures.Add(1) <= 3 {
+				http.Error(w, "down", http.StatusInternalServerError)
+				return
+			}
+			own = first + second
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"trust_domains": map[string]string{"omega.local": own, "peer.example": peer}})
+	})
+	mux.HandleFunc("/v1/bundle", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(first)) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	s := NewServer(srv.URL, nil)
+	s.bundlePoll = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream := &x509BundlesStream{ctx: ctx, onSend: func(n int) {
+		if n == 1 {
+			step.Store(1)
+		} else {
+			cancel()
+		}
+	}}
+	if err := s.FetchX509Bundles(&workloadpb.X509BundlesRequest{}, stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.sent) != 2 {
+		t.Fatalf("sent %d responses, want the first bundles and the changed ones", len(stream.sent))
+	}
+	wantCerts(t, "first bundle", stream.sent[0].Bundles["omega.local"], 1)
+	wantCerts(t, "changed bundle", stream.sent[1].Bundles["omega.local"], 2)
+	wantCerts(t, "peer bundle", stream.sent[1].Bundles["peer.example"], 1)
+}
+
+// With no earlier set to keep, the agent's own bundle is better than none,
+// and the federated ones follow once they can be read.
+func TestX509BundlesStreamAddsFederatedDomainsLater(t *testing.T) {
+	own, peer := generateFixtureBundlePEM(t), generateFixtureBundlePEM(t)
+	var up atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/federation/bundles", func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"trust_domains": map[string]string{"omega.local": own, "peer.example": peer}})
+	})
+	mux.HandleFunc("/v1/bundle", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(own)) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	s := NewServer(srv.URL, nil)
+	s.bundlePoll = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream := &x509BundlesStream{ctx: ctx, onSend: func(n int) {
+		if n == 1 {
+			up.Store(true)
+		} else {
+			cancel()
+		}
+	}}
+	if err := s.FetchX509Bundles(&workloadpb.X509BundlesRequest{}, stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.sent) != 2 || len(stream.sent[0].Bundles) != 1 || len(stream.sent[1].Bundles) != 2 {
+		t.Fatalf("sent %v, want the agent's own bundle and then both", stream.sent)
+	}
+}
+
+func TestJWTBundlesStreamFollowsChanges(t *testing.T) {
+	first, second := []byte(generateFixtureJWKS(t)), []byte(generateFixtureJWKS(t))
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch calls.Add(1) {
+		case 1, 2:
+			_, _ = w.Write(first)
+		case 3:
+			http.Error(w, "down", http.StatusInternalServerError)
+		default:
+			_, _ = w.Write(second)
+		}
+	}))
+	defer srv.Close()
+
+	s := NewServer(srv.URL, nil)
+	s.bundlePoll = 5 * time.Millisecond
+	// Every look at the clock is past the JWKS cache's expiry.
+	var ticks atomic.Int64
+	s.now = func() time.Time { return time.Unix(0, 0).Add(time.Duration(ticks.Add(1)) * 2 * jwksCacheTTL) }
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream := &jwtBundlesStream{ctx: ctx, onSend: func(n int) {
+		if n == 2 {
+			cancel()
+		}
+	}}
+	if err := s.FetchJWTBundles(&workloadpb.JWTBundlesRequest{}, stream); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.sent) != 2 {
+		t.Fatalf("sent %d responses, want one per bundle", len(stream.sent))
+	}
+	if got := stream.sent[1].Bundles["spiffe://omega.local"]; !bytes.Equal(got, second) {
+		t.Errorf("second response = %s, want the changed JWKS", got)
+	}
+}
+
+func TestX509BundlesLeaveOutOnlyTheDamagedDomain(t *testing.T) {
+	ca := generateFixtureBundlePEM(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"trust_domains": map[string]string{
+			"omega.local": ca, "peer.example": ca, "bad.example": ca + ca[:len(ca)/2],
+		}})
+	}))
+	defer srv.Close()
+	bundles, err := NewServer(srv.URL, nil).fetchFederationBundles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundles) != 2 || bundles["omega.local"] == nil || bundles["peer.example"] == nil {
+		t.Errorf("bundles of %d trust domains, want omega.local and peer.example", len(bundles))
+	}
+}
+
+// However many streams are open, an outage costs one request an interval.
+func TestX509BundlesOutageIsAskedAboutOncePerInterval(t *testing.T) {
+	ca := generateFixtureBundlePEM(t)
+	var calls atomic.Int32
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if down.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"trust_domains": map[string]string{"omega.local": ca}})
+	}))
+	defer srv.Close()
+	s := NewServer(srv.URL, nil)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	get := func() {
+		t.Helper()
+		if b, err := s.x509Bundles(t.Context()); err != nil || len(b) != 1 {
+			t.Fatalf("bundles %d, err %v", len(b), err)
+		}
+	}
+	get()
+	down.Store(true)
+	for range 2 {
+		now = now.Add(s.bundlePoll)
+		before := calls.Load()
+		for range 5 {
+			get()
+		}
+		if got := calls.Load() - before; got != 1 {
+			t.Errorf("asked %d times in one interval, want 1", got)
+		}
 	}
 }
