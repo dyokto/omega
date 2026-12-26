@@ -132,3 +132,37 @@ func TestPEMCertsToDERRejectsWhatIsNotACertificate(t *testing.T) {
 		}
 	}
 }
+
+type jwtBundlesStream struct {
+	grpc.ServerStream
+	ctx  context.Context
+	sent []*workloadpb.JWTBundlesResponse
+}
+
+func (s *jwtBundlesStream) Context() context.Context { return s.ctx }
+func (s *jwtBundlesStream) Send(r *workloadpb.JWTBundlesResponse) error {
+	s.sent = append(s.sent, r)
+	return nil
+}
+
+// A client looks a bundle up by the trust domain of the SVID it verifies,
+// so one served under another name is as good as missing.
+func TestBundlesAreKeyedByTheConfiguredTrustDomain(t *testing.T) {
+	cp := newControlPlaneFixture(t, generateFixtureJWKS(t), generateFixtureBundlePEM(t))
+	s := NewServer(cp.server.URL, nil).WithTrustDomain("prod.example")
+
+	jwtStream := &jwtBundlesStream{ctx: t.Context()}
+	if err := s.FetchJWTBundles(&workloadpb.JWTBundlesRequest{}, jwtStream); err != nil {
+		t.Fatal(err)
+	}
+	if got := jwtStream.sent[0].Bundles; len(got) != 1 || got["spiffe://prod.example"] == nil {
+		t.Errorf("JWT bundles = %v, want one under spiffe://prod.example", got)
+	}
+	x509Stream := &x509BundlesStream{ctx: t.Context()}
+	if err := s.FetchX509Bundles(&workloadpb.X509BundlesRequest{}, x509Stream); err != nil {
+		t.Fatal(err)
+	}
+	if got := x509Stream.sent[0].Bundles; len(got) != 1 || got["prod.example"] == nil {
+		t.Errorf("X.509 bundles = %v, want one under prod.example", got)
+	}
+}

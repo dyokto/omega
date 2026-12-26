@@ -46,6 +46,9 @@ import (
 	"github.com/dyokto/omega/internal/server/identity"
 )
 
+// DefaultTrustDomain is the control plane's default --trust-domain.
+const DefaultTrustDomain = "omega.local"
+
 // Mapping maps a peer UID to the SPIFFE ID the agent will request on
 // its behalf.
 type Mapping map[uint32]string
@@ -67,9 +70,9 @@ type svidEntry struct {
 	bundleDER []byte
 	// thumbprint is the leaf's x5t#S256.
 	thumbprint string
-	keyDER    []byte
-	notBefore time.Time
-	notAfter  time.Time
+	keyDER     []byte
+	notBefore  time.Time
+	notAfter   time.Time
 }
 
 // refreshAt returns the moment past which we should re-issue. We
@@ -99,10 +102,14 @@ type Server struct {
 	attestor  WorkloadAttestor
 	// deniedErr tells which attestor errors refuse the workload
 	// (PermissionDenied) rather than report a transient failure.
-	deniedErr  error
-	ownID      string
-	httpClient *http.Client
-	now        func() time.Time
+	deniedErr error
+	ownID     string
+	// trustDomain is the one the control plane issues in. It keys the
+	// JWT bundle, and the X.509 bundle of a control plane without
+	// /v1/federation/bundles.
+	trustDomain string
+	httpClient  *http.Client
+	now         func() time.Time
 
 	// cache holds one SVID per attested identity: "uid:<n>" for the UID
 	// mapping, "id:<spiffe-id>" for the workload attestor, whose
@@ -126,10 +133,9 @@ type Server struct {
 // validation path does not re-parse JSON or re-derive curve points on
 // every RPC.
 type jwksSnapshot struct {
-	raw         []byte
-	keys        map[string]identity.JWTVerificationKey
-	trustDomain string
-	expiry      time.Time
+	raw    []byte
+	keys   map[string]identity.JWTVerificationKey
+	expiry time.Time
 }
 
 // WithTransport replaces the base transport used to reach the control
@@ -141,8 +147,9 @@ func (s *Server) WithTransport(rt http.RoundTripper) *Server {
 
 func NewServer(serverURL string, mapping Mapping) *Server {
 	return &Server{
-		serverURL: strings.TrimRight(serverURL, "/"),
-		mapping:   mapping,
+		serverURL:   strings.TrimRight(serverURL, "/"),
+		mapping:     mapping,
+		trustDomain: DefaultTrustDomain,
 		// otelhttp.NewTransport propagates W3C TraceContext from the
 		// agent's gRPC span (server-side otelgrpc handler) into the HTTP
 		// call to the control plane, so issuance shows as one trace.
@@ -167,6 +174,13 @@ func (s *Server) WithWorkloadAttestor(a WorkloadAttestor, denied error) *Server 
 // SVID, and its scope, to that workload.
 func (s *Server) WithOwnID(id string) *Server {
 	s.ownID = id
+	return s
+}
+
+// WithTrustDomain sets the trust domain the control plane issues in, in
+// place of DefaultTrustDomain.
+func (s *Server) WithTrustDomain(td string) *Server {
+	s.trustDomain = td
 	return s
 }
 
@@ -245,11 +259,11 @@ func (s *Server) FetchX509Bundles(_ *workloadpb.X509BundlesRequest, stream workl
 		// Older control plane without /v1/federation/bundles: fall back
 		// to the single-domain /v1/bundle source so non-federated agents
 		// keep working.
-		bundleDER, trustDomain, ferr := s.fetchBundle(ctx)
+		bundleDER, ferr := s.fetchBundle(ctx)
 		if ferr != nil {
 			return ferr
 		}
-		bundles = map[string][]byte{trustDomain: bundleDER}
+		bundles = map[string][]byte{s.trustDomain: bundleDER}
 	}
 	return stream.Send(&workloadpb.X509BundlesResponse{Bundles: bundles})
 }
@@ -319,12 +333,12 @@ func (s *Server) FetchJWTSVID(ctx context.Context, req *workloadpb.JWTSVIDReques
 // and closes; long-polling for rotation is a planned follow-up.
 func (s *Server) FetchJWTBundles(_ *workloadpb.JWTBundlesRequest, stream workloadpb.SpiffeWorkloadAPI_FetchJWTBundlesServer) error {
 	ctx := stream.Context()
-	jwks, td, err := s.cachedFetchJWTBundle(ctx)
+	snap, err := s.cachedJWKS(ctx)
 	if err != nil {
 		return err
 	}
 	return stream.Send(&workloadpb.JWTBundlesResponse{
-		Bundles: map[string][]byte{"spiffe://" + td: jwks},
+		Bundles: map[string][]byte{"spiffe://" + s.trustDomain: snap.raw},
 	})
 }
 
@@ -488,34 +502,25 @@ func (s *Server) fetchFederationBundles(ctx context.Context) (map[string][]byte,
 
 var errNoFederation = errors.New("control plane has no federation endpoint")
 
-func (s *Server) fetchBundle(ctx context.Context) ([]byte, string, error) {
+func (s *Server) fetchBundle(ctx context.Context) ([]byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, s.serverURL+"/v1/bundle", nil)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Internal, "new req: %v", err)
+		return nil, status.Errorf(codes.Internal, "new req: %v", err)
 	}
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Unavailable, "control plane: %v", err)
+		return nil, status.Errorf(codes.Unavailable, "control plane: %v", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", status.Errorf(codes.Internal, "bundle fetch %d", resp.StatusCode)
+		return nil, status.Errorf(codes.Internal, "bundle fetch %d", resp.StatusCode)
 	}
-	der, first, err := pemCertsToDER(body)
+	der, _, err := pemCertsToDER(body)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Internal, "bundle: %v", err)
+		return nil, status.Errorf(codes.Internal, "bundle: %v", err)
 	}
-	td := trustDomainFromCertCN(first.Subject.CommonName)
-	return der, td, nil
-}
-
-// trustDomainFromCertCN reads the trust domain back from the bundle CA
-// CN. We currently set CN="Omega Local CA" so this is hard-coded to
-// "omega.local"; a dedicated control plane endpoint will replace this
-// once the federation hub lands.
-func trustDomainFromCertCN(_ string) string {
-	return "omega.local"
+	return der, nil
 }
 
 func credsFromContext(ctx context.Context) (attestor.Creds, error) {
@@ -548,7 +553,7 @@ func (s *Server) cachedJWKS(ctx context.Context) (*jwksSnapshot, error) {
 	}
 	s.jwksMu.Unlock()
 
-	body, td, err := s.fetchJWTBundle(ctx)
+	body, err := s.fetchJWTBundle(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -557,10 +562,9 @@ func (s *Server) cachedJWKS(ctx context.Context) (*jwksSnapshot, error) {
 		return nil, status.Errorf(codes.Internal, "parse jwks: %v", err)
 	}
 	snap := &jwksSnapshot{
-		raw:         body,
-		keys:        keys,
-		trustDomain: td,
-		expiry:      s.now().Add(jwksCacheTTL),
+		raw:    body,
+		keys:   keys,
+		expiry: s.now().Add(jwksCacheTTL),
 	}
 	s.jwksMu.Lock()
 	s.jwks = snap
@@ -568,35 +572,21 @@ func (s *Server) cachedJWKS(ctx context.Context) (*jwksSnapshot, error) {
 	return snap, nil
 }
 
-// cachedFetchJWTBundle keeps the public-facing shape (`[]byte, td,
-// error`) for FetchJWTBundles streaming.
-func (s *Server) cachedFetchJWTBundle(ctx context.Context) ([]byte, string, error) {
-	snap, err := s.cachedJWKS(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	return snap.raw, snap.trustDomain, nil
-}
-
-func (s *Server) fetchJWTBundle(ctx context.Context) ([]byte, string, error) {
+func (s *Server) fetchJWTBundle(ctx context.Context) ([]byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, s.serverURL+"/v1/jwt/bundle", nil)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Internal, "new req: %v", err)
+		return nil, status.Errorf(codes.Internal, "new req: %v", err)
 	}
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Unavailable, "control plane: %v", err)
+		return nil, status.Errorf(codes.Unavailable, "control plane: %v", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", status.Errorf(codes.Internal, "jwt bundle fetch %d", resp.StatusCode)
+		return nil, status.Errorf(codes.Internal, "jwt bundle fetch %d", resp.StatusCode)
 	}
-	_, td, err := s.fetchBundle(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	return body, td, nil
+	return body, nil
 }
 
 func validateAgainstJWKS(ctx context.Context, s *Server, token, audience string) (string, map[string]any, error) {

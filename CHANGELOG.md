@@ -11,6 +11,7 @@ changes (see [SECURITY.md](SECURITY.md)).
 ### Fixed
 
 - **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
+- **The agent keyed the JWT bundle by `omega.local` whatever the trust domain.** With any other `--trust-domain`, a workload that fetched the JWT bundle over the Workload API found none for the trust domain of the JWT-SVIDs it verifies. The agent now uses the trust domain of its own SVID, or of `--map` or `--k8s-workload-svid-template` when it has none.
 
 ## [0.18.0] - 2026-12-24
 
