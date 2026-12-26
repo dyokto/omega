@@ -315,7 +315,9 @@ func (s *Server) FetchX509Bundles(_ *workloadpb.X509BundlesRequest, stream workl
 
 // x509Bundles returns the bundle of every trust domain, at most
 // bundlePoll old while the control plane answers, and else the last ones
-// it gave.
+// it gave, however old: workloads on an open stream hold them anyway, and
+// without them could verify no peer. A CA distrusted during an outage thus
+// stays trusted until the control plane answers.
 func (s *Server) x509Bundles(ctx context.Context) (map[string][]byte, error) {
 	s.bundlesMu.Lock()
 	last, expiry := s.bundles, s.bundlesExpiry
@@ -326,7 +328,7 @@ func (s *Server) x509Bundles(ctx context.Context) (map[string][]byte, error) {
 	bundles, err := s.fetchFederationBundles(ctx)
 	if err != nil {
 		if last != nil && !errors.Is(err, errNoFederation) {
-			return last, nil
+			return s.keepBundles(last, err), nil
 		}
 		// Older control plane without /v1/federation/bundles: fall back
 		// to the single-domain /v1/bundle source so non-federated agents
@@ -335,7 +337,7 @@ func (s *Server) x509Bundles(ctx context.Context) (map[string][]byte, error) {
 		bundleDER, ferr := s.fetchBundle(ctx)
 		if ferr != nil {
 			if last != nil {
-				return last, nil
+				return s.keepBundles(last, ferr), nil
 			}
 			return nil, ferr
 		}
@@ -348,6 +350,16 @@ func (s *Server) x509Bundles(ctx context.Context) (map[string][]byte, error) {
 	s.bundles, s.bundlesExpiry = bundles, s.now().Add(s.bundlePoll)
 	s.bundlesMu.Unlock()
 	return bundles, nil
+}
+
+// keepBundles puts off the next request by bundlePoll, so that all streams
+// together still ask once per interval while the control plane fails.
+func (s *Server) keepBundles(last map[string][]byte, err error) map[string][]byte {
+	slog.Warn("workload api: refreshing the trust bundles failed; serving the last ones", "err", err)
+	s.bundlesMu.Lock()
+	defer s.bundlesMu.Unlock()
+	s.bundlesExpiry = s.now().Add(s.bundlePoll)
+	return last
 }
 
 // FetchJWTSVID issues a single JWT-SVID for the attested peer and the
@@ -410,9 +422,8 @@ func (s *Server) FetchJWTSVID(ctx context.Context, req *workloadpb.JWTSVIDReques
 	}, nil
 }
 
-// FetchJWTBundles streams the JWKS bundle for the trust domain, fetched
-// from the control plane. The current implementation sends one snapshot
-// and closes; long-polling for rotation is a planned follow-up.
+// FetchJWTBundles sends the control plane's JWKS, keyed by the trust domain,
+// and again when it changes, until the workload closes the stream.
 func (s *Server) FetchJWTBundles(_ *workloadpb.JWTBundlesRequest, stream workloadpb.SpiffeWorkloadAPI_FetchJWTBundlesServer) error {
 	ctx := stream.Context()
 	var sent []byte

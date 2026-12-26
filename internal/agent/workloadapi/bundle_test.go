@@ -325,3 +325,40 @@ func TestX509BundlesLeaveOutOnlyTheDamagedDomain(t *testing.T) {
 		t.Errorf("bundles of %d trust domains, want omega.local and peer.example", len(bundles))
 	}
 }
+
+// However many streams are open, an outage costs one request an interval.
+func TestX509BundlesOutageIsAskedAboutOncePerInterval(t *testing.T) {
+	ca := generateFixtureBundlePEM(t)
+	var calls atomic.Int32
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if down.Load() {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"trust_domains": map[string]string{"omega.local": ca}})
+	}))
+	defer srv.Close()
+	s := NewServer(srv.URL, nil)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	get := func() {
+		t.Helper()
+		if b, err := s.x509Bundles(t.Context()); err != nil || len(b) != 1 {
+			t.Fatalf("bundles %d, err %v", len(b), err)
+		}
+	}
+	get()
+	down.Store(true)
+	for range 2 {
+		now = now.Add(s.bundlePoll)
+		before := calls.Load()
+		for range 5 {
+			get()
+		}
+		if got := calls.Load() - before; got != 1 {
+			t.Errorf("asked %d times in one interval, want 1", got)
+		}
+	}
+}
