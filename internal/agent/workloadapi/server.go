@@ -4,8 +4,10 @@
 // X509: FetchX509SVID attests the peer (through the optional workload
 // attestor, else via its UID and the agent's mapping) and serves an
 // X.509-SVID. The first call hits the control plane to issue a fresh
-// certificate; subsequent calls are served from a per-identity cache. The stream stays open and sends a
-// new SVID at the cert's mid-life refresh point.
+// certificate; subsequent calls are served from a per-identity cache. The
+// stream stays open and sends a new SVID at the cert's mid-life refresh
+// point. While the control plane cannot issue one, the cached SVID is
+// served until it expires; after a refusal it is not.
 //
 // JWT: FetchJWTSVID forwards an audience-bound JWT-SVID issuance
 // request to the control plane and returns one signed JWT per attested
@@ -28,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -79,6 +82,14 @@ func (e *svidEntry) stale(now time.Time) bool {
 	return !now.Before(e.refreshAt())
 }
 
+// svidRetryInterval is how often an open stream asks for a new SVID while
+// the control plane fails to issue one, as the agent does for its own.
+const svidRetryInterval = 10 * time.Second
+
+// svidRefreshTimeout bounds a refresh that has a cached SVID to fall back
+// on.
+const svidRefreshTimeout = 10 * time.Second
+
 // jwksCacheTTL bounds how long the agent serves a stale JWKS to
 // `ValidateJWTSVID` and `FetchJWTBundles` callers before re-fetching
 // `/v1/jwt/bundle` from the control plane. One minute is a balance
@@ -99,6 +110,7 @@ type Server struct {
 	ownID      string
 	httpClient *http.Client
 	now        func() time.Time
+	svidRetry  time.Duration
 
 	// cache holds one SVID per attested identity: "uid:<n>" for the UID
 	// mapping, "id:<spiffe-id>" for the workload attestor, whose
@@ -144,6 +156,7 @@ func NewServer(serverURL string, mapping Mapping) *Server {
 		// call to the control plane, so issuance shows as one trace.
 		httpClient: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
 		now:        time.Now,
+		svidRetry:  svidRetryInterval,
 		cache:      map[string]*svidEntry{},
 	}
 }
@@ -207,10 +220,18 @@ func (s *Server) FetchX509SVID(_ *workloadpb.X509SVIDRequest, stream workloadpb.
 		return err
 	}
 
+	var sent *svidEntry
 	for {
 		entry, err := s.getOrRefresh(ctx, key, spiffeID)
 		if err != nil {
 			return err
+		}
+		if entry == sent {
+			// Still the SVID the workload holds: the refresh failed.
+			if !sleep(ctx, min(s.svidRetry, time.Until(entry.notAfter))) {
+				return nil
+			}
+			continue
 		}
 		if err := stream.Send(&workloadpb.X509SVIDResponse{
 			Svids: []*workloadpb.X509SVID{{
@@ -222,15 +243,20 @@ func (s *Server) FetchX509SVID(_ *workloadpb.X509SVIDRequest, stream workloadpb.
 		}); err != nil {
 			return err
 		}
-		wait := time.Until(entry.refreshAt())
-		if wait < time.Second {
-			wait = time.Second
-		}
-		select {
-		case <-ctx.Done():
+		sent = entry
+		if !sleep(ctx, max(time.Until(entry.refreshAt()), time.Second)) {
 			return nil
-		case <-time.After(wait):
 		}
+	}
+}
+
+// sleep waits for d and reports false if ctx ended first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 
@@ -348,21 +374,56 @@ func (s *Server) ValidateJWTSVID(ctx context.Context, req *workloadpb.ValidateJW
 	}, nil
 }
 
-// getOrRefresh returns a non-stale SVID for the (key, spiffeID) pair,
-// reissuing through the control plane if the cached one is missing or
-// past its refresh time. The cache lock is released across the network
-// call so a slow control plane doesn't block other workloads; the cost is
-// that two concurrent requests for the same fresh-needed entry may
-// both hit the control plane. Acceptable trade-off given how rare a
-// concurrent miss for the same key is in practice.
+// getOrRefresh returns an SVID for the (key, spiffeID) pair, reissuing
+// through the control plane if the cached one is missing or past its
+// refresh time. If the control plane refuses, the cached one is dropped;
+// if it fails in any other way, the cached one is returned for as long as
+// it is valid. The cache lock is released across the network call so a
+// slow control plane doesn't block other workloads; the cost is that two
+// concurrent requests for the same fresh-needed entry may both hit the
+// control plane. Acceptable trade-off given how rare a concurrent miss
+// for the same key is in practice.
 func (s *Server) getOrRefresh(ctx context.Context, cacheKey, spiffeID string) (*svidEntry, error) {
 	s.mu.Lock()
-	if entry, ok := s.cache[cacheKey]; ok && entry.spiffeID == spiffeID && !entry.stale(s.now()) {
-		s.mu.Unlock()
-		return entry, nil
-	}
+	cached, ok := s.cache[cacheKey]
 	s.mu.Unlock()
+	if !ok || cached.spiffeID != spiffeID {
+		cached = nil
+	}
+	if cached != nil && !cached.stale(s.now()) {
+		return cached, nil
+	}
 
+	issueCtx := ctx
+	if cached != nil {
+		// A control plane that hangs must not keep a workload waiting
+		// for an SVID the agent holds.
+		var cancel context.CancelFunc
+		issueCtx, cancel = context.WithTimeout(ctx, svidRefreshTimeout)
+		defer cancel()
+	}
+	entry, err := s.issue(issueCtx, spiffeID)
+	if status.Code(err) == codes.PermissionDenied {
+		s.mu.Lock()
+		delete(s.cache, cacheKey)
+		s.mu.Unlock()
+		return nil, err
+	}
+	if err != nil {
+		if cached == nil || !s.now().Before(cached.notAfter) {
+			return nil, err
+		}
+		slog.Warn("workload api: refreshing an SVID failed; serving the cached one until it expires", "spiffe_id", spiffeID, "expires", cached.notAfter, "err", err)
+		return cached, nil
+	}
+	s.mu.Lock()
+	s.cache[cacheKey] = entry
+	s.mu.Unlock()
+	return entry, nil
+}
+
+// issue asks the control plane for a fresh SVID.
+func (s *Server) issue(ctx context.Context, spiffeID string) (*svidEntry, error) {
 	resp, key, err := s.requestSVID(ctx, spiffeID)
 	if err != nil {
 		return nil, err
@@ -379,18 +440,14 @@ func (s *Server) getOrRefresh(ctx context.Context, cacheKey, spiffeID string) (*
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "parse svid: %v", err)
 	}
-	entry := &svidEntry{
+	return &svidEntry{
 		spiffeID:  spiffeID,
 		svidDER:   svidDER,
 		bundleDER: bundleDER,
 		keyDER:    keyDER,
 		notBefore: cert.NotBefore,
 		notAfter:  cert.NotAfter,
-	}
-	s.mu.Lock()
-	s.cache[cacheKey] = entry
-	s.mu.Unlock()
-	return entry, nil
+	}, nil
 }
 
 // issuanceCode maps the control plane's answer to an SVID request onto

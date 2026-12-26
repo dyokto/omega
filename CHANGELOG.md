@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Changed
+
+- **The agent keeps serving a valid SVID while the control plane cannot issue a new one.** Past the midpoint of an SVID's validity every `FetchX509SVID` call failed as long as the control plane was unreachable or its CA was failing, so a workload that restarted then got no identity although the agent held an SVID with up to half its life left. The agent now serves that SVID until it expires, retries every ten seconds and sends the new one on open streams once it is issued. A refusal (`401` or `403`) still ends the stream, and drops the cached SVID.
+
 ## [0.18.0] - 2026-12-24
 
 Node agents enroll with a join token, an EC2 instance identity document or an Azure managed identity, and can obtain workload SVIDs from a server that runs with `--require-auth`. A distrusted upstream CA's root now leaves the trust bundle. Read "Changed" before upgrading.
