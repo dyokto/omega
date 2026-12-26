@@ -163,8 +163,13 @@ func TestStreamSendsANewSVIDAfterAnOutage(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.FetchX509SVID(&workloadpb.X509SVIDRequest{}, stream) }()
 
-	if got := <-stream.sent; string(got.Svids[0].X509Svid) != string(old.svidDER) {
-		t.Fatal("the first response is not the cached SVID")
+	select {
+	case got := <-stream.sent:
+		if string(got.Svids[0].X509Svid) != string(old.svidDER) {
+			t.Fatal("the first response is not the cached SVID")
+		}
+	case err := <-done:
+		t.Fatalf("the stream ended without an SVID: %v", err)
 	}
 	for before := i.requests.Load(); i.requests.Load() < before+3; {
 		select {
