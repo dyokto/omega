@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -396,6 +397,9 @@ func (t *azureTenant) discover(ctx context.Context, hc *http.Client) ([]*azureIs
 		defer t.mu.Unlock()
 		if err != nil {
 			t.failedAt, t.lastErr = time.Now(), err
+			if t.issuers != nil {
+				slog.Warn("azure msi attest: refreshing the discovery documents failed; using the last ones", "tenant", t.id, "err", err)
+			}
 			return nil, err
 		}
 		// An unchanged issuer keeps its cached keys.
