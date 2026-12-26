@@ -60,9 +60,13 @@ type WorkloadAttestor interface {
 
 // svidEntry is one cached, kernel-attested SVID for a UID.
 type svidEntry struct {
-	spiffeID  string
+	spiffeID string
+	// svidDER is the leaf and any intermediates, bundleDER every trusted
+	// CA, each as concatenated DER as the Workload API carries them.
 	svidDER   []byte
 	bundleDER []byte
+	// thumbprint is the leaf's x5t#S256.
+	thumbprint string
 	keyDER    []byte
 	notBefore time.Time
 	notAfter  time.Time
@@ -275,11 +279,10 @@ func (s *Server) FetchJWTSVID(ctx context.Context, req *workloadpb.JWTSVIDReques
 	if err != nil {
 		return nil, err
 	}
-	thumb := certThumbprintS256(entry.svidDER)
 	body, err := json.Marshal(api.IssueJWTSVIDRequest{
 		SPIFFEID:           spiffeID,
 		Audience:           req.Audience,
-		BindCertThumbprint: thumb,
+		BindCertThumbprint: entry.thumbprint,
 	})
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "marshal req: %v", err)
@@ -367,25 +370,26 @@ func (s *Server) getOrRefresh(ctx context.Context, cacheKey, spiffeID string) (*
 	if err != nil {
 		return nil, err
 	}
-	svidDER, bundleDER, err := pemToDER(resp.SVID, resp.Bundle)
+	svidDER, leaf, err := pemCertsToDER([]byte(resp.SVID))
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "decode pem: %v", err)
+		return nil, status.Errorf(codes.Internal, "svid: %v", err)
+	}
+	bundleDER, _, err := pemCertsToDER([]byte(resp.Bundle))
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "bundle: %v", err)
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "marshal key: %v", err)
 	}
-	cert, err := x509.ParseCertificate(svidDER)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "parse svid: %v", err)
-	}
 	entry := &svidEntry{
-		spiffeID:  spiffeID,
-		svidDER:   svidDER,
-		bundleDER: bundleDER,
-		keyDER:    keyDER,
-		notBefore: cert.NotBefore,
-		notAfter:  cert.NotAfter,
+		spiffeID:   spiffeID,
+		svidDER:    svidDER,
+		bundleDER:  bundleDER,
+		thumbprint: certThumbprintS256(leaf.Raw),
+		keyDER:     keyDER,
+		notBefore:  leaf.NotBefore,
+		notAfter:   leaf.NotAfter,
 	}
 	s.mu.Lock()
 	s.cache[cacheKey] = entry
@@ -470,11 +474,11 @@ func (s *Server) fetchFederationBundles(ctx context.Context) (map[string][]byte,
 	}
 	bundles := make(map[string][]byte, len(out.TrustDomains))
 	for td, pemStr := range out.TrustDomains {
-		block, _ := pem.Decode([]byte(pemStr))
-		if block == nil {
-			return nil, status.Errorf(codes.Internal, "federation: trust domain %q has no PEM block", td)
+		der, _, err := pemCertsToDER([]byte(pemStr))
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "federation: trust domain %q: %v", td, err)
 		}
-		bundles[td] = block.Bytes
+		bundles[td] = der
 	}
 	if len(bundles) == 0 {
 		return nil, errNoFederation
@@ -498,16 +502,12 @@ func (s *Server) fetchBundle(ctx context.Context) ([]byte, string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", status.Errorf(codes.Internal, "bundle fetch %d", resp.StatusCode)
 	}
-	block, _ := pem.Decode(body)
-	if block == nil {
-		return nil, "", status.Error(codes.Internal, "invalid bundle pem")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	der, first, err := pemCertsToDER(body)
 	if err != nil {
-		return nil, "", status.Errorf(codes.Internal, "parse bundle: %v", err)
+		return nil, "", status.Errorf(codes.Internal, "bundle: %v", err)
 	}
-	td := trustDomainFromCertCN(cert.Subject.CommonName)
-	return block.Bytes, td, nil
+	td := trustDomainFromCertCN(first.Subject.CommonName)
+	return der, td, nil
 }
 
 // trustDomainFromCertCN reads the trust domain back from the bundle CA
@@ -695,16 +695,33 @@ func certThumbprintS256(certDER []byte) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func pemToDER(svidPEM, bundlePEM string) (svidDER, bundleDER []byte, err error) {
-	sb, _ := pem.Decode([]byte(svidPEM))
-	if sb == nil {
-		return nil, nil, errors.New("svid pem")
+// pemCertsToDER returns every certificate in raw as concatenated DER, the
+// form the Workload API carries chains and bundles in, and the first one
+// parsed. A bundle holds more than one CA during a CA rotation, or when
+// the issuer publishes its chain.
+func pemCertsToDER(raw []byte) (der []byte, first *x509.Certificate, err error) {
+	for {
+		var block *pem.Block
+		block, raw = pem.Decode(raw)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse certificate: %w", err)
+		}
+		if first == nil {
+			first = cert
+		}
+		der = append(der, block.Bytes...)
 	}
-	bb, _ := pem.Decode([]byte(bundlePEM))
-	if bb == nil {
-		return nil, nil, errors.New("bundle pem")
+	if first == nil {
+		return nil, nil, errors.New("no PEM certificate")
 	}
-	return sb.Bytes, bb.Bytes, nil
+	return der, first, nil
 }
 
 var _ workloadpb.SpiffeWorkloadAPIServer = (*Server)(nil)

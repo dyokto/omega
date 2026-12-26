@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
+
 ## [0.18.0] - 2026-12-24
 
 Node agents enroll with a join token, an EC2 instance identity document or an Azure managed identity, and can obtain workload SVIDs from a server that runs with `--require-auth`. A distrusted upstream CA's root now leaves the trust bundle. Read "Changed" before upgrading.
