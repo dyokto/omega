@@ -122,15 +122,26 @@ func TestSVIDEntryKeepsChainAndBundle(t *testing.T) {
 }
 
 func TestPEMCertsToDERRejectsWhatIsNotACertificate(t *testing.T) {
+	ca := generateFixtureBundlePEM(t)
+	key := "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n"
+	damaged := "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n"
 	for name, in := range map[string]string{
-		"empty":    "",
-		"key only": "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n",
-		"garbage":  "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+		"empty":          "",
+		"key only":       key,
+		"garbage":        "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+		"key after a CA": ca + key,
+		"damaged middle": ca + damaged + ca,
+		"cut short":      ca + ca[:len(ca)/2],
 	} {
 		if _, _, err := pemCertsToDER([]byte(in)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	der, _, err := pemCertsToDER([]byte("# root\n" + ca + "# next root\n" + ca + "# end\n"))
+	if err != nil {
+		t.Fatalf("comments between certificates: %v", err)
+	}
+	wantCerts(t, "commented bundle", der, 2)
 }
 
 type jwtBundlesStream struct {

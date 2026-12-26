@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Changed
+
+- **The agent keeps serving a valid SVID while the control plane cannot issue a new one.** Past the midpoint of an SVID's validity every `FetchX509SVID` call failed as long as the control plane was unreachable or its CA was failing, so a workload that restarted then got no identity although the agent held an SVID with up to half its life left. The agent now serves that SVID until it expires, retries every ten seconds and sends the new one on open streams once it is issued. A refusal (`401` or `403`) still ends the stream, and drops the cached SVID.
+
 ### Fixed
 
 - **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
