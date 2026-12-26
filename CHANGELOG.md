@@ -12,6 +12,14 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 - **The agent keeps serving a valid SVID while the control plane cannot issue a new one.** Past the midpoint of an SVID's validity every `FetchX509SVID` call failed as long as the control plane was unreachable or its CA was failing, so a workload that restarted then got no identity although the agent held an SVID with up to half its life left. The agent now serves that SVID until it expires, retries every ten seconds and sends the new one on open streams once it is issued. A refusal (`401` or `403`) still ends the stream, and drops the cached SVID.
 
+### Fixed
+
+- **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
+- **The agent keyed the JWT bundle by `omega.local` whatever the trust domain.** With any other `--trust-domain`, a workload that fetched the JWT bundle over the Workload API found none for the trust domain of the JWT-SVIDs it verifies. The agent now uses the trust domain of its own SVID, or of `--map` or `--k8s-workload-svid-template` when it has none.
+- **`POST /v1/oidc/exchange` reported a longer `expires_in` than the token has.** A JWT-SVID lives at most 24 hours, but for an ID token valid for longer the response and the audit row gave the ID token's remaining lifetime, so a client could keep using a token that had expired.
+- **Renaming a pushed group from Okta failed.** Okta sends the group's `id` beside the new `displayName` in a `PATCH` without a path, and Omega answered `400 invalidPath`, so the group kept its old name. An `id` equal to the group's is now accepted.
+- **The SCIM group filter `displayName eq` was case-sensitive**, although the served schema declares `caseExact: false`. A provider looking for `engineering` did not find `Engineering`, and then got `409` creating it.
+
 ## [0.18.0] - 2026-12-24
 
 Node agents enroll with a join token, an EC2 instance identity document or an Azure managed identity, and can obtain workload SVIDs from a server that runs with `--require-auth`. A distrusted upstream CA's root now leaves the trust bundle. Read "Changed" before upgrading.

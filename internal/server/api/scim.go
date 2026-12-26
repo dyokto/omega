@@ -882,6 +882,13 @@ func (s *Server) applyGroupOp(t *storage.SCIMTx, g *storage.SCIMGroup, op, path 
 			return badValue("an operation without a path needs an object value")
 		}
 		for k, v := range attrs {
+			// Okta repeats the group's id beside the new displayName.
+			if strings.EqualFold(k, "id") {
+				if id, err := scimString(v); err != nil || id != g.ID {
+					return &scimBadRequest{"mutability", "id cannot be changed"}
+				}
+				continue
+			}
 			if err := s.applyGroupOp(t, g, op, k, v, true); err != nil {
 				return err
 			}

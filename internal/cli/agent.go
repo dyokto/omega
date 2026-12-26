@@ -7,11 +7,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -234,13 +236,14 @@ the control plane, by redeeming a single-use token from
 					return err
 				}
 			}
+			td := agentTrustDomain(ownID, mapping, k8sAttest, k8sTemplate)
 			if pdpFailed == nil {
-				return runAgent(ctx, socket, serverURL, ownID, mapping, wa, transport)
+				return runAgent(ctx, socket, serverURL, ownID, td, mapping, wa, transport)
 			}
 			// Workload API and local PDP together: either failing ends the
 			// process, so a PDP that cannot listen is not silently absent.
 			apiDone := make(chan error, 1)
-			go func() { apiDone <- runAgent(ctx, socket, serverURL, ownID, mapping, wa, transport) }()
+			go func() { apiDone <- runAgent(ctx, socket, serverURL, ownID, td, mapping, wa, transport) }()
 			select {
 			case err := <-apiDone:
 				return err
@@ -305,6 +308,29 @@ func parseMappings(specs []string) (workloadapi.Mapping, error) {
 		out[uint32(u)] = id
 	}
 	return out, nil
+}
+
+// agentTrustDomain returns the trust domain the agent serves bundles
+// under: that of its own SVID, else of the identities it requests, which
+// the control plane issues in its own trust domain only. A --map entry
+// that is no SPIFFE ID says nothing about it and is skipped; the control
+// plane refuses it when it is asked for.
+func agentTrustDomain(ownID string, mapping workloadapi.Mapping, k8sAttest bool, k8sTemplate string) string {
+	ids := []string{ownID}
+	for _, uid := range slices.Sorted(maps.Keys(mapping)) {
+		ids = append(ids, mapping[uid])
+	}
+	if k8sAttest {
+		// The placeholders are in the path; the trust domain is enough.
+		td, _, _ := strings.Cut(strings.TrimPrefix(k8sTemplate, "spiffe://"), "/")
+		ids = append(ids, "spiffe://"+td)
+	}
+	for _, raw := range ids {
+		if id, err := spiffeid.FromString(raw); err == nil {
+			return id.TrustDomain().Name()
+		}
+	}
+	return workloadapi.DefaultTrustDomain
 }
 
 // checkLocalPDP refuses local PDP settings that cannot work or would
@@ -405,14 +431,14 @@ func newK8sWorkloadAttestor(kubeconfig, node, template string) (*k8sattestor.Att
 	return k8sattestor.New(k8sattestor.Config{Client: client, NodeName: node, Template: template})
 }
 
-func runAgent(ctx context.Context, socketPath, serverURL, ownID string, mapping workloadapi.Mapping, wa *k8sattestor.Attestor, transport http.RoundTripper) error {
+func runAgent(ctx context.Context, socketPath, serverURL, ownID, trustDomain string, mapping workloadapi.Mapping, wa *k8sattestor.Attestor, transport http.RoundTripper) error {
 	lis, err := attestor.Listen(socketPath)
 	if err != nil {
 		return err
 	}
 	defer lis.Close()
 
-	api := workloadapi.NewServer(serverURL, mapping).WithTransport(transport).WithOwnID(ownID)
+	api := workloadapi.NewServer(serverURL, mapping).WithTransport(transport).WithOwnID(ownID).WithTrustDomain(trustDomain)
 	if wa != nil {
 		api = api.WithWorkloadAttestor(wa, k8sattestor.ErrNotAttested)
 	}

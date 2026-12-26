@@ -243,3 +243,49 @@ func TestOIDCExchangeRejectsTemplateOutOfTrustDomain(t *testing.T) {
 		t.Fatalf("status: got %d want 400", resp.StatusCode)
 	}
 }
+
+// An issued JWT-SVID lives at most 24 hours, whatever the ID token's
+// lifetime, and expires_in must say so: a client that trusts it would
+// otherwise keep presenting an expired token.
+func TestOIDCExchangeReportsTheIssuedLifetime(t *testing.T) {
+	idp := newIDPFixture(t)
+	srv, store := newOIDCTestServer(t, idp, "spiffe://omega.local/humans/{sub}")
+	body, _ := json.Marshal(api.OIDCExchangeRequest{
+		IDP: "corp", Audience: []string{"target-api"},
+		IDToken: idp.sign(t, map[string]any{
+			"iss": idp.issuer, "sub": "u-1", "aud": "omega-test",
+			"iat": time.Now().Unix(), "exp": time.Now().Add(7 * 24 * time.Hour).Unix(),
+		}),
+	})
+	resp, err := http.Post(srv.URL+"/v1/oidc/exchange", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out api.OIDCExchangeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: %d %v", resp.StatusCode, err)
+	}
+	tok, err := jwt.ParseSigned(out.AccessToken, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims jwt.Claims
+	if err := tok.UnsafeClaimsWithoutVerification(&claims); err != nil {
+		t.Fatal(err)
+	}
+	want := int(claims.Expiry.Time().Sub(claims.IssuedAt.Time()) / time.Second)
+	if out.ExpiresIn != want {
+		t.Errorf("expires_in = %d, but the token lives %d seconds", out.ExpiresIn, want)
+	}
+	events, err := store.ListAudit(t.Context(), 0, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit: %v %v", events, err)
+	}
+	var payload struct {
+		ExpiresIn int `json:"expires_in"`
+	}
+	if err := json.Unmarshal(events[0].Payload, &payload); err != nil || payload.ExpiresIn != want {
+		t.Errorf("audited expires_in = %d (%v), want %d", payload.ExpiresIn, err, want)
+	}
+}
