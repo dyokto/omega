@@ -48,6 +48,9 @@ const (
 	azureRefreshCooldown = 30 * time.Second
 	// azureJWKSRefreshAfter is how often a cached key set is replaced.
 	azureJWKSRefreshAfter = 24 * time.Hour
+	// azureDiscoveryRefreshAfter is how often the discovery documents
+	// are read again, so that a moved jwks_uri is followed.
+	azureDiscoveryRefreshAfter = 24 * time.Hour
 	// azureJWKSMaxAge bounds how long a key set keeps serving when
 	// Entra cannot be reached to replace it. Past it, enrollment fails
 	// with an infrastructure error.
@@ -111,11 +114,12 @@ type azureTenant struct {
 	// asks for v2.0, and the two carry different `iss` values.
 	metadataURLs []string
 
-	flight   singleflight.Group
-	mu       sync.Mutex
-	issuers  []*azureIssuer
-	failedAt time.Time
-	lastErr  error
+	flight    singleflight.Group
+	mu        sync.Mutex
+	issuers   []*azureIssuer
+	fetchedAt time.Time
+	failedAt  time.Time
+	lastErr   error
 }
 
 type azureIssuer struct {
@@ -364,17 +368,23 @@ func lowerASCII(s string) string {
 }
 
 // discover returns the tenant's issuers, fetching the v1.0 and v2.0
-// metadata on first use. Concurrent callers share one fetch, and a
-// failure is remembered for azureFailureBackoff before Entra is asked
-// again. Failures are returned unwrapped.
+// metadata on first use and again once a day. Concurrent callers share
+// one fetch, and a failure is remembered for azureFailureBackoff before
+// Entra is asked again. When a later fetch fails the last issuers stay in
+// use; azureJWKSMaxAge still bounds how long their keys do. Failures are
+// returned unwrapped.
 func (t *azureTenant) discover(ctx context.Context, hc *http.Client) ([]*azureIssuer, error) {
 	t.mu.Lock()
-	if t.issuers != nil {
+	last := t.issuers
+	if last != nil && time.Since(t.fetchedAt) < azureDiscoveryRefreshAfter {
 		defer t.mu.Unlock()
-		return t.issuers, nil
+		return last, nil
 	}
 	if !t.failedAt.IsZero() && time.Since(t.failedAt) < azureFailureBackoff {
 		defer t.mu.Unlock()
+		if last != nil {
+			return last, nil
+		}
 		return nil, t.lastErr
 	}
 	t.mu.Unlock()
@@ -388,10 +398,22 @@ func (t *azureTenant) discover(ctx context.Context, hc *http.Client) ([]*azureIs
 			t.failedAt, t.lastErr = time.Now(), err
 			return nil, err
 		}
-		t.issuers = issuers
+		// An unchanged issuer keeps its cached keys.
+		for n, i := range issuers {
+			for _, old := range t.issuers {
+				if old.issuer == i.issuer && old.jwksURI == i.jwksURI {
+					issuers[n] = old
+				}
+			}
+		}
+		t.issuers, t.fetchedAt = issuers, time.Now()
+		t.failedAt, t.lastErr = time.Time{}, nil
 		return issuers, nil
 	}))
 	if err != nil {
+		if last != nil && ctx.Err() == nil {
+			return last, nil
+		}
 		return nil, err
 	}
 	return v.([]*azureIssuer), nil

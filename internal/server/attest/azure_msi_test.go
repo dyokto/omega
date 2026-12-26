@@ -36,6 +36,7 @@ type fakeEntra struct {
 	keys     map[string]*rsa.PrivateKey
 	jwksHits atomic.Int32
 	downHits atomic.Int32
+	moved    atomic.Bool
 	down     atomic.Bool
 }
 
@@ -76,6 +77,9 @@ func (f *fakeEntra) discovery(w http.ResponseWriter, _ *http.Request, issuer, jw
 	if f.down.Load() {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	if f.moved.Load() {
+		jwksPath = "/moved/discovery/v2.0/keys"
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "jwks_uri": f.srv.URL + jwksPath})
 }
@@ -311,6 +315,44 @@ func TestAzureMSIKeyRotationAndOutage(t *testing.T) {
 	}
 	if _, err := a.Attest(ctx, signMSIToken(t, f.key("k1"), jose.RS256, "k1", f.claims(testTenant))); err != nil {
 		t.Fatalf("after outage: %v", err)
+	}
+}
+
+// The discovery documents are read again after a day. An outage then keeps
+// the last ones, an unchanged document keeps the cached keys, and a moved
+// jwks_uri is followed.
+func TestAzureMSIDiscoveryIsReadAgain(t *testing.T) {
+	f := newFakeEntra(t)
+	a := newTestMSIAttestor(t, f)
+	tenant := a.tenants[testTenant]
+	attest := func(what string) {
+		t.Helper()
+		if _, err := a.Attest(t.Context(), signMSIToken(t, f.key("k1"), jose.RS256, "k1", f.claims(testTenant))); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	expire := func() { tenant.fetchedAt = time.Now().Add(-azureDiscoveryRefreshAfter) }
+	attest("first token")
+	hits := f.jwksHits.Load()
+
+	f.down.Store(true)
+	expire()
+	attest("outage")
+	attest("outage, inside the backoff")
+	f.down.Store(false)
+	tenant.failedAt = time.Now().Add(-azureFailureBackoff)
+	attest("unchanged documents")
+	if got := f.jwksHits.Load(); got != hits {
+		t.Errorf("JWKS fetched %d more times for unchanged documents", got-hits)
+	}
+
+	f.moved.Store(true)
+	expire()
+	attest("moved jwks_uri")
+	for _, i := range tenant.issuers {
+		if !strings.HasSuffix(i.jwksURI, "/moved/discovery/v2.0/keys") {
+			t.Errorf("issuer %s still reads %s", i.issuer, i.jwksURI)
+		}
 	}
 }
 
