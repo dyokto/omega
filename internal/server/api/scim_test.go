@@ -531,3 +531,19 @@ func TestSCIMGroupRenameRepeatingTheID(t *testing.T) {
 		t.Error("the member is not in the renamed group")
 	}
 }
+
+// displayName is declared caseExact false, and Omega refuses a second
+// group whose name differs only in case, so the filter a provider uses to
+// find the group before creating it must ignore case too.
+func TestSCIMGroupFilterIgnoresCase(t *testing.T) {
+	e := newSCIMEnv(t)
+	e.do(t, "POST", "/Groups", map[string]any{"displayName": "Engineering"})
+	if code, _ := e.do(t, "POST", "/Groups", map[string]any{"displayName": "engineering"}); code != http.StatusConflict {
+		t.Fatalf("create differing in case: %d, want 409", code)
+	}
+	for filter, want := range map[string]float64{`displayName eq "engineering"`: 1, `displayName eq "Engineering"`: 1, `displayName eq "engineer"`: 0} {
+		if code, list := e.do(t, "GET", "/Groups?filter="+url.QueryEscape(filter), nil); code != http.StatusOK || list["totalResults"] != want {
+			t.Errorf("%s: %d %v, want %v results", filter, code, list, want)
+		}
+	}
+}
