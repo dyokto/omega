@@ -10,11 +10,9 @@ Items are grouped by horizon, not by semver version. Pre-1.0 we
 release as features are ready rather than on a fixed cadence; see
 [RELEASING.md](RELEASING.md).
 
-## Now (next release, post-0.18.0)
+## Now (after 0.18.0)
 
-0.18.0 adds three ways for a node agent to enroll: a single-use join token ([ADR 0027](docs/adr/0027-join-token-attestor.md)), an EC2 instance identity document ([ADR 0029](docs/adr/0029-server-side-aws-instance-identity-attestation.md)) and an Azure managed identity ([ADR 0030](docs/adr/0030-server-side-azure-managed-identity-attestation.md)). `--agent-scope` lets node agents obtain workload SVIDs under `--require-auth` ([ADR 0032](docs/adr/0032-agent-scoped-workload-issuance.md)), federation fails over between a peer's bundle endpoints ([ADR 0025](docs/adr/0025-federation-endpoint-failover.md)), `omega server identity` and `omega server policy` run the two halves of the server apart ([ADR 0028](docs/adr/0028-identity-and-policy-server-roles.md)), and the ID-JAG grant takes registered client IDs ([ADR 0031](docs/adr/0031-registered-id-jag-clients.md)). Earlier releases are in the [changelog](CHANGELOG.md).
-
-Nothing is scheduled for the release after it yet.
+Nothing is scheduled after 0.18.0. What has shipped, up to 0.18.0, is in the [changelog](CHANGELOG.md).
 
 ## Next (3-6 months)
 
