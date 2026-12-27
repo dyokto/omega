@@ -1,11 +1,13 @@
 package attest
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -335,10 +337,17 @@ func TestAzureMSIDiscoveryIsReadAgain(t *testing.T) {
 	attest("first token")
 	hits := f.jwksHits.Load()
 
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
 	f.down.Store(true)
 	expire()
 	attest("outage")
 	attest("outage, inside the backoff")
+	if got := strings.Count(logs.String(), "refreshing the discovery documents failed"); got != 1 {
+		t.Errorf("logged the failed refresh %d times, want once: %s", got, logs.String())
+	}
 	f.down.Store(false)
 	tenant.failedAt = time.Now().Add(-azureFailureBackoff)
 	attest("unchanged documents")
