@@ -8,15 +8,19 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
-## [0.19.0] - 2026-12-27
+## [0.19.1] - 2026-12-27
 
-Three security fixes: token exchange no longer gives scope to a delegated token granted without one, a SCIM deactivation with a schema-qualified path takes effect, and signing keys an identity provider withdrew stop verifying tokens. A token exchange chain that starts from a JWT-SVID must now set its `scope` in the first exchange. The agent keeps workloads supplied through a control plane outage.
+Three security fixes: token exchange no longer gives scope to a delegated token granted without one, a SCIM deactivation with a schema-qualified path takes effect, and signing keys an identity provider withdrew stop verifying tokens. A token exchange chain that starts from a JWT-SVID must now set its `scope` in the first exchange. 0.19.0 does not contain these fixes.
 
 ### Security
 
 - **A SCIM `PATCH` naming an attribute with its schema URN was answered `200` and ignored.** RFC 7644 §3.10 allows `urn:ietf:params:scim:schemas:core:2.0:User:active` for `active`, so a deactivation sent that way left the user active and in every group. The core `User` and `Group` URNs are now recognised. [GHSA-g2ww-3m6w-6w95](https://github.com/dyokto/omega/security/advisories/GHSA-g2ww-3m6w-6w95)
 - **A signing key an OIDC or ID-JAG identity provider withdrew kept verifying tokens.** Omega fetched a provider's JWKS again only when a token named an unknown `kid`, so on a server that saw no such token a revoked key stayed trusted until a restart. The JWKS is now fetched again after a day, like the discovery document, and a copy older than 7 days no longer verifies tokens. [GHSA-wpf6-rv6j-h38j](https://github.com/dyokto/omega/security/advisories/GHSA-wpf6-rv6j-h38j)
 - **Token exchange let a delegated token granted without `scope` gain one.** `POST /oauth2/token` refuses a `scope` the ID-JAG does not carry, but the holder of the resulting token could ask `POST /v1/token/exchange` for any `scope` and get it. A delegated subject token without `scope` now bounds the result to none. A chain that starts from a JWT-SVID must set its `scope` in the first exchange. [GHSA-x78m-w448-q3w7](https://github.com/dyokto/omega/security/advisories/GHSA-x78m-w448-q3w7)
+
+## [0.19.0] - 2026-12-27
+
+The agent keeps workloads supplied through a control plane outage. Use 0.19.1 instead: 0.19.0 was tagged before the security fixes were merged, and only its container image was published, not its Helm chart.
 
 ### Changed
 
@@ -1160,7 +1164,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/dyokto/omega/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/dyokto/omega/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/dyokto/omega/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/dyokto/omega/compare/v0.17.0...v0.17.1
