@@ -547,3 +547,36 @@ func TestSCIMGroupFilterIgnoresCase(t *testing.T) {
 		}
 	}
 }
+
+// RFC 7644 §3.10 lets a client qualify a core attribute with its schema
+// URN. A deactivation sent that way must not be answered 200 and ignored.
+func TestSCIMQualifiedAttributePaths(t *testing.T) {
+	const user, group = "urn:ietf:params:scim:schemas:core:2.0:User:", "urn:ietf:params:scim:schemas:core:2.0:Group:"
+	const alice = "spiffe://omega.local/humans/corp/00u1"
+	e := newSCIMEnv(t)
+	_, u := e.do(t, "POST", "/Users", map[string]any{"userName": "alice", "externalId": "00u1"})
+	uID := u["id"].(string)
+	_, g := e.do(t, "POST", "/Groups", map[string]any{"displayName": "Engineering", "members": []map[string]string{{"value": uID}}})
+	gID := g["id"].(string)
+
+	for _, op := range []map[string]any{
+		{"op": "replace", "path": user + "active", "value": false},
+		{"op": "replace", "path": strings.ToUpper(user) + "active", "value": false},
+		{"op": "replace", "value": map[string]any{user + "active": false}},
+	} {
+		if code, body := e.do(t, "PATCH", "/Users/"+uID, patchOp(op)); code != http.StatusOK || body["active"] != false {
+			t.Errorf("%v: %d %v, want the user deactivated", op, code, body)
+		}
+		if e.mayDeploy(t, alice) {
+			t.Errorf("%v: the deactivated user still has access", op)
+		}
+		if code, body := e.do(t, "PATCH", "/Users/"+uID, patchOp(map[string]any{"op": "replace", "path": "active", "value": true})); code != http.StatusOK || !e.mayDeploy(t, alice) {
+			t.Fatalf("reactivate: %d %v", code, body)
+		}
+	}
+
+	remove := map[string]any{"op": "remove", "path": group + `members[value eq "` + uID + `"]`}
+	if code, body := e.do(t, "PATCH", "/Groups/"+gID, patchOp(remove)); code != http.StatusOK || e.mayDeploy(t, alice) {
+		t.Errorf("%v: %d %v, want the member removed", remove, code, body)
+	}
+}

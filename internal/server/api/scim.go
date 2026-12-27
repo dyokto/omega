@@ -482,11 +482,20 @@ func scimString(raw json.RawMessage) (string, error) {
 	return s, nil
 }
 
+// coreAttr drops the core schema URN a client may put before an attribute
+// name (RFC 7644 §3.10). URNs are compared ignoring case.
+func coreAttr(schema, path string) string {
+	if n := len(schema) + 1; len(path) > n && strings.EqualFold(path[:n], schema+":") {
+		return path[n:]
+	}
+	return path
+}
+
 // applyUserAttr sets one user attribute. Attributes Omega does not keep
 // (name, emails, ...) are accepted and ignored.
 func applyUserAttr(u *storage.SCIMUser, attr string, raw json.RawMessage, remove bool) error {
 	var err error
-	switch strings.ToLower(attr) {
+	switch strings.ToLower(coreAttr(scimUserSchema, attr)) {
 	case "username":
 		if remove {
 			return badValue("userName cannot be removed")
@@ -804,6 +813,7 @@ func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, cfg SCIM
 
 // applyGroupOp applies one PATCH operation to a group.
 func (s *Server) applyGroupOp(t *storage.SCIMTx, g *storage.SCIMGroup, op, path string, raw json.RawMessage, nested bool) error {
+	path = coreAttr(scimGroupSchema, path)
 	members := func() ([]string, error) {
 		var ms []scimMember
 		if err := json.Unmarshal(raw, &ms); err != nil {

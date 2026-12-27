@@ -148,7 +148,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	// RFC 8693 §5 leaves narrowing to the server: a delegated subject's
 	// scope bounds the output's (ADR 0011 §5 for ID-JAG grants).
-	scope, err := narrowScope(subjectClaims, req.Scope)
+	scope, err := narrowScope(subjectClaims, subjectDelegated, req.Scope)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -439,12 +439,14 @@ func (s *Server) forTokenExchange(claims map[string]any) bool {
 	return false
 }
 
-// narrowScope returns the scope of the exchange result. A subject token
-// without scope leaves the request's as is. One with scope bounds it: an
-// empty request inherits it, and every requested value must be in it.
-func narrowScope(subjectClaims map[string]any, requested string) (string, error) {
+// narrowScope returns the scope of the exchange result. A JWT-SVID
+// without scope is a principal's own identity and leaves the request's as
+// is. Any other subject token bounds it: an empty request inherits its
+// scope, and every requested value must be in it, so a delegated token
+// granted without scope never gains one.
+func narrowScope(subjectClaims map[string]any, delegated bool, requested string) (string, error) {
 	granted := strings.Fields(claimString(subjectClaims, "scope"))
-	if len(granted) == 0 {
+	if len(granted) == 0 && !delegated {
 		return requested, nil
 	}
 	if strings.TrimSpace(requested) == "" {

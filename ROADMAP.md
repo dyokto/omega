@@ -10,9 +10,9 @@ Items are grouped by horizon, not by semver version. Pre-1.0 we
 release as features are ready rather than on a fixed cadence; see
 [RELEASING.md](RELEASING.md).
 
-## Now (after 0.18.0)
+## Now (after 0.19.0)
 
-Nothing is scheduled after 0.18.0. What has shipped, up to 0.18.0, is in the [changelog](CHANGELOG.md).
+Nothing is scheduled after 0.19.0. What has shipped, up to 0.19.0, is in the [changelog](CHANGELOG.md).
 
 ## Next (3-6 months)
 

@@ -832,3 +832,52 @@ func TestIDJAGGrantDefaultResource(t *testing.T) {
 		}
 	})
 }
+
+// An ID-JAG without scope grants none: the grant refuses a request for
+// one, and no later exchange of the token may add it either.
+func TestScopelessIDJAGTokenGainsNoScopeByExchange(t *testing.T) {
+	env := newJAGEnv(t, "")
+	claims := env.idp.validClaims()
+	delete(claims, "scope")
+	form := env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims))
+	form.Set("scope", "admin")
+	if resp, body := postToken(t, env.srv.URL, form); resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_scope" {
+		t.Fatalf("scope the ID-JAG does not grant: %d %v", resp.StatusCode, body)
+	}
+	resp, body := postToken(t, env.srv.URL, env.baseForm(t, env.idp.sign(t, api.IDJAGTyp, claims)))
+	if resp.StatusCode != http.StatusOK || body["scope"] != nil {
+		t.Fatalf("grant: %d %v", resp.StatusCode, body)
+	}
+
+	exchange := func(subject, scope string) (int, api.TokenExchangeResponse) {
+		t.Helper()
+		actor, err := env.ca.IssueJWTSVID(spiffeid.RequireFromString(jagAgent), []string{"omega-internal"}, time.Minute, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, raw := postExchange(t, env.srv.URL, api.TokenExchangeRequest{
+			GrantType:         "urn:ietf:params:oauth:grant-type:token-exchange",
+			SubjectToken:      subject,
+			SubjectTokenType:  "urn:ietf:params:oauth:token-type:access_token",
+			ActorToken:        actor.Token,
+			ActorTokenType:    "urn:ietf:params:oauth:token-type:jwt",
+			RequestedSPIFFEID: jagAgent,
+			Audience:          []string{"omega-internal"},
+			Scope:             scope,
+		})
+		var out api.TokenExchangeResponse
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+	granted := body["access_token"].(string)
+	if code, out := exchange(granted, "admin"); code != http.StatusBadRequest {
+		t.Errorf("adding a scope by exchange: %d scope=%q, want 400", code, out.Scope)
+	}
+	code, hop := exchange(granted, "")
+	if code != http.StatusOK {
+		t.Fatalf("exchange without scope: %d", code)
+	}
+	if code, out := exchange(hop.AccessToken, "admin"); code != http.StatusBadRequest {
+		t.Errorf("adding a scope one hop later: %d scope=%q, want 400", code, out.Scope)
+	}
+}

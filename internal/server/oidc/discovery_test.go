@@ -29,6 +29,7 @@ type movingIDP struct {
 	failDisc atomic.Bool
 	jwksHits atomic.Int32
 	failJWKS atomic.Bool
+	noKeys   atomic.Bool // the key sets are served empty
 	// discGate, when set, holds discovery answers until it is closed.
 	discGate atomic.Pointer[chan struct{}]
 	mu       sync.Mutex
@@ -79,6 +80,10 @@ func newMovingIDP(t *testing.T, tls bool) *movingIDP {
 			m.jwksHits.Add(1)
 			if m.failJWKS.Load() {
 				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			if m.noKeys.Load() {
+				_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key}})
@@ -327,5 +332,53 @@ func TestHTTPSSchemeIsCaseInsensitive(t *testing.T) {
 	reg, _ := idp.registry(t)
 	if _, err := reg.Validate(context.Background(), "corp", idp.token(t, "a")); err != nil {
 		t.Fatalf("an HTTPS:// jwks_uri was refused: %v", err)
+	}
+}
+
+// A key the IdP withdrew must stop verifying tokens without waiting for a
+// token that names an unknown kid.
+func TestWithdrawnKeyStopsVerifying(t *testing.T) {
+	idp := newMovingIDP(t, false)
+	reg, now := idp.registry(t)
+	ctx := context.Background()
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatal(err)
+	}
+	idp.noKeys.Store(true)
+	*now = now.Add(oidc.DiscoveryMaxAgeForTest + time.Second)
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err == nil {
+		t.Fatal("a token signed with a withdrawn key was accepted")
+	}
+}
+
+// While the key endpoint is down the last good key set stands in, for as
+// long as the last good discovery document does.
+func TestStaleJWKSFailsClosedPastLimit(t *testing.T) {
+	idp := newMovingIDP(t, false)
+	reg, now := idp.registry(t)
+	ctx := context.Background()
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatal(err)
+	}
+	idp.failJWKS.Store(true)
+	*now = now.Add(oidc.DiscoveryStaleLimitForTest - time.Hour)
+	for i := range 3 {
+		if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+			t.Fatalf("validate %d within the stale limit: %v", i, err)
+		}
+	}
+	if got := idp.jwksHits.Load(); got != 2 {
+		t.Fatalf("a failing key set was fetched %d times within the cooldown, want 2", got)
+	}
+	*now = now.Add(2 * time.Hour)
+	for i := range 2 {
+		if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err == nil {
+			t.Fatalf("validate %d succeeded on keys older than the stale limit", i)
+		}
+	}
+	idp.failJWKS.Store(false)
+	*now = now.Add(time.Minute)
+	if _, err := reg.Validate(ctx, "corp", idp.token(t, "a")); err != nil {
+		t.Fatalf("validate once the keys are served again: %v", err)
 	}
 }

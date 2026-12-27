@@ -200,7 +200,8 @@ func (r *Registry) ValidateByIssuer(ctx context.Context, token string) (*Claims,
 // idpClient handles discovery, JWKS fetching, and validation for one
 // upstream IdP. Discovery + JWKS are cached behind a mutex; the JWKS
 // is re-fetched when validation fails with an unknown `kid`, with a
-// short cooldown to prevent thrash against a misconfigured IdP.
+// short cooldown to prevent thrash against a misconfigured IdP, and
+// after jwksMaxAge, so a key the IdP withdrew stops verifying tokens.
 //
 // The discovery document is cached for discoveryMaxAge and fetched
 // again on an unknown `kid`, so an IdP that moves its `jwks_uri` is
@@ -221,6 +222,7 @@ type idpClient struct {
 	discoveryErr   error
 	discoveryErrAt time.Time
 	jwks           *jose.JSONWebKeySet
+	jwksFetchedAt  time.Time
 	lastRefresh    time.Time
 }
 
@@ -248,6 +250,11 @@ const (
 	// closed until the IdP answers again, so a jwks_uri the IdP moved
 	// away from (a revoked key, say) is not trusted indefinitely.
 	discoveryStaleLimit = 7 * 24 * time.Hour
+	// jwksMaxAge and jwksStaleLimit are the same two bounds for the key
+	// set: the age past which it is fetched again, and the age past
+	// which it no longer verifies tokens while fetching fails.
+	jwksMaxAge     = discoveryMaxAge
+	jwksStaleLimit = discoveryStaleLimit
 	// maxMetadataBytes caps a discovery document or JWKS body.
 	maxMetadataBytes = 1 << 20
 )
@@ -404,8 +411,38 @@ func (c *idpClient) fetchJWKS(ctx context.Context) error {
 		return err
 	}
 	c.jwks = jwks
-	c.lastRefresh = c.now()
+	c.jwksFetchedAt = c.now()
+	c.lastRefresh = c.jwksFetchedAt
 	return nil
+}
+
+// ensureJWKS makes sure a key set no older than jwksMaxAge is cached, or
+// one within jwksStaleLimit while the IdP does not serve its keys.
+func (c *idpClient) ensureJWKS(ctx context.Context) error {
+	if have, age := c.jwksAge(); have && age < jwksMaxAge {
+		return nil
+	}
+	err := c.refreshJWKS(ctx)
+	if err == nil {
+		return nil
+	}
+	// Read the age again: a cooldown may mean another caller has just
+	// fetched the set.
+	have, age := c.jwksAge()
+	if !have || age >= jwksStaleLimit {
+		return err
+	}
+	if !errors.Is(err, errJWKSCooldown) {
+		slog.Warn("oidc: jwks refetch failed; using the last good key set", "idp", c.cfg.Name, "age", age, "err", err)
+	}
+	return nil
+}
+
+// jwksAge reports whether a key set is cached and how old it is.
+func (c *idpClient) jwksAge() (bool, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jwks != nil, c.now().Sub(c.jwksFetchedAt)
 }
 
 func (c *idpClient) getJWKS(ctx context.Context, uri string) (*jose.JSONWebKeySet, error) {
@@ -450,10 +487,8 @@ func (c *idpClient) validate(ctx context.Context, idToken string) (*Claims, erro
 	if err := c.ensureDiscovery(ctx, false); err != nil {
 		return nil, err
 	}
-	if c.jwksSnapshot() == nil {
-		if err := c.refreshJWKS(ctx); err != nil {
-			return nil, err
-		}
+	if err := c.ensureJWKS(ctx); err != nil {
+		return nil, err
 	}
 	parsed, err := jwt.ParseSigned(idToken, supportedSigAlgs)
 	if err != nil {

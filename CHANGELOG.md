@@ -8,13 +8,23 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-27
+
+Three security fixes: token exchange no longer gives scope to a delegated token granted without one, a SCIM deactivation with a schema-qualified path takes effect, and signing keys an identity provider withdrew stop verifying tokens. A token exchange chain that starts from a JWT-SVID must now set its `scope` in the first exchange. The agent keeps workloads supplied through a control plane outage.
+
+### Security
+
+- **A SCIM `PATCH` naming an attribute with its schema URN was answered `200` and ignored.** RFC 7644 §3.10 allows `urn:ietf:params:scim:schemas:core:2.0:User:active` for `active`, so a deactivation sent that way left the user active and in every group. The core `User` and `Group` URNs are now recognised. [GHSA-g2ww-3m6w-6w95](https://github.com/dyokto/omega/security/advisories/GHSA-g2ww-3m6w-6w95)
+- **A signing key an OIDC or ID-JAG identity provider withdrew kept verifying tokens.** Omega fetched a provider's JWKS again only when a token named an unknown `kid`, so on a server that saw no such token a revoked key stayed trusted until a restart. The JWKS is now fetched again after a day, like the discovery document, and a copy older than 7 days no longer verifies tokens. [GHSA-wpf6-rv6j-h38j](https://github.com/dyokto/omega/security/advisories/GHSA-wpf6-rv6j-h38j)
+- **Token exchange let a delegated token granted without `scope` gain one.** `POST /oauth2/token` refuses a `scope` the ID-JAG does not carry, but the holder of the resulting token could ask `POST /v1/token/exchange` for any `scope` and get it. A delegated subject token without `scope` now bounds the result to none. A chain that starts from a JWT-SVID must set its `scope` in the first exchange. [GHSA-x78m-w448-q3w7](https://github.com/dyokto/omega/security/advisories/GHSA-x78m-w448-q3w7)
+
 ### Changed
 
 - **The agent keeps serving a valid SVID while the control plane cannot issue a new one.** Past the midpoint of an SVID's validity every `FetchX509SVID` call failed as long as the control plane was unreachable or its CA was failing, so a workload that restarted then got no identity although the agent held an SVID with up to half its life left. The agent now serves that SVID until it expires, retries every ten seconds and sends the new one on open streams once it is issued. A refusal (`401` or `403`) still ends the stream, and drops the cached SVID.
 
 ### Fixed
 
-- **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent.
+- **The agent served workloads only the first CA of a trust bundle.** While a CA rotation is under way the control plane's bundle holds the old CA and the new one, and Vault PKI, step-ca and AWS Private CA publish a chain. `FetchX509SVID` and `FetchX509Bundles` passed on the first certificate alone, so between `omega ca activate` and `retire` a workload could not verify a peer whose SVID the other CA had signed. Every certificate of the bundle, and of the SVID's chain, is now sent. A bundle with a damaged certificate is refused instead of being served without it.
 - **The agent keyed the JWT bundle by `omega.local` whatever the trust domain.** With any other `--trust-domain`, a workload that fetched the JWT bundle over the Workload API found none for the trust domain of the JWT-SVIDs it verifies. The agent now uses the trust domain of its own SVID, or of `--map` or `--k8s-workload-svid-template` when it has none.
 - **`POST /v1/oidc/exchange` reported a longer `expires_in` than the token has.** A JWT-SVID lives at most 24 hours, but for an ID token valid for longer the response and the audit row gave the ID token's remaining lifetime, so a client could keep using a token that had expired.
 - **Renaming a pushed group from Okta failed.** Okta sends the group's `id` beside the new `displayName` in a `PATCH` without a path, and Omega answered `400 invalidPath`, so the group kept its old name. An `id` equal to the group's is now accepted.
@@ -1150,7 +1160,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/dyokto/omega/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/dyokto/omega/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/dyokto/omega/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/dyokto/omega/compare/v0.16.0...v0.17.0

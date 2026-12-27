@@ -1137,8 +1137,9 @@ paths:
         (`--token-exchange-audience`, default `omega-internal`, or the
         issuer URL), and under `--require-auth` its `sub` must be the
         mTLS caller. The subject token must carry one too unless the
-        actor already holds it. A subject token with `scope` bounds the
-        output's: an empty `scope` inherits it, and a wider one is
+        actor already holds it. The scope of a delegated subject token,
+        none included, bounds the output's, as does any `scope` a
+        JWT-SVID carries: an empty `scope` inherits it, and a wider one is
         refused.
 
         When the server is started with token-exchange policy
