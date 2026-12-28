@@ -31,7 +31,7 @@ services:
       retries: 30
 
   spire-agent:
-    image: ghcr.io/spiffe/spire-agent:1.15.3
+    image: ghcr.io/spiffe/spire-agent:1.17.0
     hostname: spire-agent
     user: "0:0"
     # The workload attestors resolve a caller from the pid SO_PEERCRED reports,
