@@ -81,18 +81,16 @@ updates:
           - minor
           - patch
 
+  # The SPIRE server and agent have to be the same version.
   - package-ecosystem: docker-compose
-    directory: /examples/spire-authz
+    directories:
+      - /examples/spire-authz
+      - /examples/spire-interop
     schedule:
       interval: weekly
     ignore:
-      # Built locally by the example.
+      # Built locally by the examples.
       - dependency-name: "omega"
-
-  - package-ecosystem: docker-compose
-    directory: /examples/spire-interop
-    schedule:
-      interval: weekly
-    ignore:
-      # Built locally by the example.
-      - dependency-name: "omega"
+    groups:
+      spire:
+        patterns: ["ghcr.io/spiffe/*", "spiffe/*"]
