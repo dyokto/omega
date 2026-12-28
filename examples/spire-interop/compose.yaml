@@ -13,7 +13,7 @@ name: omega-spire-interop
 
 services:
   spire-server:
-    image: ghcr.io/spiffe/spire-server:1.15.3
+    image: ghcr.io/spiffe/spire-server:1.17.0
     hostname: spire-server
     # The SPIRE images are distroless and run as 1000:1000, and a fresh named
     # volume is created root-owned, so the server cannot create its datastore.
