@@ -6,7 +6,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/service/acmpca v1.60.3
-	github.com/aws/smithy-go v1.32.0
+	github.com/aws/smithy-go v1.32.1
 	github.com/cedar-policy/cedar-go v1.9.5
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cert-manager/issuer-lib v0.14.0
