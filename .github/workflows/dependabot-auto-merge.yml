@@ -62,12 +62,12 @@ jobs:
             }]' <<<"$commits")
           [ "$(jq length <<<"$deps")" -gt 0 ] || skip "PR #$pr does not say what it updates"
 
-          # A 0.x minor may break its users, and an OPA minor may change how policies
+          # A 0.x minor may break its users, and an OPA or Cedar minor may change how policies
           # evaluate. golang.org/x stays at 0.x but keeps compatibility.
           manual=$(jq -r --arg updates "$UPDATES" '.[] | select((
               .type == "patch" or (
                 .type == "minor" and ($updates | contains("minor")) and
-                .name != "github.com/open-policy-agent/opa" and
+                (.name | IN("github.com/open-policy-agent/opa", "github.com/cedar-policy/cedar-go") | not) and
                 ((.version | test("^v?[1-9]")) or (.name | startswith("golang.org/x/"))))
             ) | not) | "\(.name) \(.version) (\(.type))"' <<<"$deps")
           [ -z "$manual" ] || skip "a person decides on PR #$pr: $manual"
