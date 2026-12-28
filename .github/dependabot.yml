@@ -70,3 +70,29 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /website
+    schedule:
+      interval: monthly
+    groups:
+      website-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: docker-compose
+    directory: /examples/spire-authz
+    schedule:
+      interval: weekly
+    ignore:
+      # Built locally by the example.
+      - dependency-name: "omega"
+
+  - package-ecosystem: docker-compose
+    directory: /examples/spire-interop
+    schedule:
+      interval: weekly
+    ignore:
+      # Built locally by the example.
+      - dependency-name: "omega"
