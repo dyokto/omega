@@ -19,9 +19,8 @@ either a plugin seam or somebody else's job.
 | Plugin (in-tree interface + default, external implementations welcome) | upstream systems Omega depends on but does not own                                     | PDP engine (Cedar default; OPA / OpenFGA / SpiceDB / Cerbos via AuthZEN), CA upstream (self-signed default; Vault PKI / step-ca / AWS PCA / GCP CAS / Azure KeyVault), storage (SQLite default; Postgres), workload attestor (Kubernetes / EC2 / GCP IAM / Docker / Unix uid) |
 | Out-of-tree (integrate only, never ship)                               | downstream consumers and adjacent products                                             | end-user login UX (Keycloak), secrets storage (Vault), mesh data plane (Istio / Linkerd / Envoy), SIEM analytics (Splunk / Loki), agent runtime (MCP servers / LangChain), CRL / OCSP responders                                                                              |
 
-The Core layer is what shows up in the README's "what Omega *is*"
-column. The Plugin layer is the answer to "this is what makes
-Omega-as-platform different from Omega-as-monolith". The Out-of-tree
+The Core layer is what the README's "What it does" table lists. The
+Plugin layer is the upstream systems you can swap. The Out-of-tree
 layer is enumerated in [non-goals.md](non-goals.md) with the
 recommended replacement for each.
 

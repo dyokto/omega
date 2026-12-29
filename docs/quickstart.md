@@ -19,24 +19,24 @@ export PATH="$PWD/bin:$PATH"
 
 ### Go
 
-v0.15.2, the latest release, was tagged before the repository moved to `github.com/dyokto`, so its module path is still `github.com/kanywst/omega`. Releases after it install from `github.com/dyokto/omega/cmd/omega`. The steps below also need a clone of the repository for the example policy.
+Up to v0.15.2 the module path was `github.com/kanywst/omega`. The steps below also need a clone of the repository for the example policy.
 
 ```sh
-go install github.com/kanywst/omega/cmd/omega@v0.15.2
+go install github.com/dyokto/omega/cmd/omega@v0.19.1
 git clone https://github.com/dyokto/omega
 cd omega
 ```
 
 ### Container image
 
-The v0.15.2 image is `ghcr.io/kanywst/omega:0.15.2` (linux/amd64 and linux/arm64); later releases publish to `ghcr.io/dyokto/omega`. This runs the server the next section starts, with the example policy mounted; the `curl` steps are the same.
+The image is `ghcr.io/dyokto/omega` (linux/amd64 and linux/arm64); up to v0.15.2 it was `ghcr.io/kanywst/omega`. This runs the server the next section starts, with the example policy mounted; the `curl` steps are the same.
 
 ```sh
 git clone https://github.com/dyokto/omega
 cd omega
 docker run --rm -p 127.0.0.1:8080:8080 \
   -v "$PWD/examples/local-pdp/policies:/policies:ro" \
-  ghcr.io/kanywst/omega:0.15.2 \
+  ghcr.io/dyokto/omega:0.19.1 \
   server --http-addr 0.0.0.0:8080 --data-dir /tmp/omega --policy-dir /policies
 ```
 
@@ -57,7 +57,7 @@ Installs the control plane as a StatefulSet and the node agent as a DaemonSet. [
 ```sh
 helm repo add omega https://dyokto.github.io/omega/
 helm repo update
-helm install omega omega/omega --version 0.15.2 --set server.trustDomain=example.com
+helm install omega omega/omega --version 0.19.1 --set server.trustDomain=example.com
 ```
 
 <!-- /tabs -->
@@ -66,7 +66,7 @@ Check the binary is on your `PATH`. A release or `make build` prints the version
 
 ```console
 $ omega --version
-omega version v0.15.2
+omega version v0.19.1
 ```
 
 ## Start the control plane
@@ -156,33 +156,33 @@ The SVID is valid for 30 minutes. In a real deployment a workload does not call 
 
 ## Verify a release
 
-The v0.15.2 artifacts were built while the repository was `kanywst/omega`, so their signing identity names that path; releases after it are signed by `https://github.com/dyokto/omega/.github/workflows/ci.yml`. The image signature uses cosign's older signature format, which cosign 3 reads only with `--new-bundle-format=false`.
+Releases are signed by `https://github.com/dyokto/omega/.github/workflows/ci.yml`. Releases up to v0.15.2 were built as `kanywst/omega`: use that path in the image name and the identity, and add `--new-bundle-format=false` for their image signature.
 
 The container image, its signature and its SLSA build provenance:
 
 <!-- test: skip -->
 ```console
-$ cosign verify --new-bundle-format=false ghcr.io/kanywst/omega:0.15.2 \
-    --certificate-identity-regexp '^https://github\.com/kanywst/omega/\.github/workflows/ci\.yml@refs/tags/v' \
+$ cosign verify ghcr.io/dyokto/omega:0.19.1 \
+    --certificate-identity-regexp '^https://github\.com/dyokto/omega/\.github/workflows/ci\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 ...
-Verification for ghcr.io/kanywst/omega:0.15.2 --
+Verification for ghcr.io/dyokto/omega:0.19.1 --
 The following checks were performed on each of these signatures:
   - The cosign claims were validated
   - Existence of the claims in the transparency log was verified offline
   - The code-signing certificate was verified using trusted certificate authority certificates
-$ gh attestation verify oci://ghcr.io/kanywst/omega:0.15.2 --bundle-from-oci --repo kanywst/omega
+$ gh attestation verify oci://ghcr.io/dyokto/omega:0.19.1 --bundle-from-oci --repo dyokto/omega
 ```
 
-The Helm chart, with the sigstore bundle attached to the `omega-0.15.2` release:
+The Helm chart, with the sigstore bundle attached to the `omega-0.19.1` release:
 
 <!-- test: skip -->
 ```console
-$ gh release download omega-0.15.2 -R dyokto/omega
-$ cosign verify-blob --bundle omega-0.15.2.tgz.sigstore.json \
-    --certificate-identity-regexp '^https://github\.com/kanywst/omega/\.github/workflows/ci\.yml@refs/tags/v' \
+$ gh release download omega-0.19.1 -R dyokto/omega
+$ cosign verify-blob --bundle omega-0.19.1.tgz.sigstore.json \
+    --certificate-identity-regexp '^https://github\.com/dyokto/omega/\.github/workflows/ci\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    omega-0.15.2.tgz
+    omega-0.19.1.tgz
 Verified OK
 ```
 
