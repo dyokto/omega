@@ -2,10 +2,8 @@
 
 Admin dashboard for the Omega control plane. Read-only, except that a
 signed-in `--domain-root-admin` can manage stored Cedar policies.
-Next.js 15 (App Router) + Tailwind CSS v4 + shadcn-style primitives,
-hand-tuned to the Linear/Vercel design language. Lives in its own tree
-on purpose - Omega's "one binary" promise applies to `server` / `agent` /
-CLI, not the UI.
+Next.js 16 (App Router), Tailwind CSS v4 and shadcn-style primitives. It
+is not part of the `omega` binary.
 
 ## Run locally
 
