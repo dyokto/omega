@@ -1,0 +1,32 @@
+/* omega only. The accent is the gold of the ram's horns, #D9A02B, darkened on
+   light pages until links pass 4.5:1. Dark pages use the mark's dark wine. Wine
+   is not the accent, because red means deny. */
+:root {
+  --sl-color-accent-low: #35240a;
+  --sl-color-accent: #e3ae41;
+  --sl-color-accent-high: #f8e2b0;
+  --sl-color-gray-5: #4a2a33;
+  --sl-color-gray-6: #271219;
+  --sl-color-black: #16090d;
+
+  --dy-accent: #e3ae41;
+  --dy-accent-ink: #e3ae41;
+  --dy-on-accent: #16090d;
+  --dy-rule: #3a2028;
+  --dy-panel: #1f0e14;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbf0d9;
+  --sl-color-accent: #875a08;
+  --sl-color-accent-high: #573a05;
+  --sl-color-gray-5: #cdd4d9;
+  --sl-color-gray-6: #eef1f3;
+  --sl-color-black: #ffffff;
+
+  --dy-accent: #875a08;
+  --dy-accent-ink: #875a08;
+  --dy-on-accent: #ffffff;
+  --dy-rule: #e2e7ea;
+  --dy-panel: #f7f8fa;
+}

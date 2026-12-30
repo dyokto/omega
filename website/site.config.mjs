@@ -14,6 +14,7 @@ export default {
   owner: 'dyokto',
   name: 'omega',
   license: 'Apache-2.0',
+  css: './src/styles/site.css',
   description:
     'SPIFFE-compatible workload identity and an OpenID AuthZEN 1.0 PDP backed by Cedar, in one binary, with every decision in a hash-chained audit log.',
   tagline: ['Issue the identity.', 'Decide what it may do.'],
