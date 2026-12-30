@@ -1,4 +1,6 @@
-<img src="https://raw.githubusercontent.com/dyokto/.github/main/assets/projects/omega.png" width="96" alt="omega">
+<!-- site:skip -->
+<img src="https://raw.githubusercontent.com/dyokto/.github/main/assets/projects/omega.png" alt="omega" width="150" align="right">
+<!-- /site:skip -->
 
 # Omega
 
