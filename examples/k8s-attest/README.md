@@ -1,17 +1,12 @@
 # examples/k8s-attest
 
-End-to-end demo of `omega server --k8s-attest`: prove that the
-TokenReview-based Kubernetes attestor accepts a real ServiceAccount
-projected token, rejects a wrong-audience token, and issues an
-X.509-SVID whose SPIFFE ID is derived from the validated
-`(namespace, serviceaccount)` pair instead of being trusted from the
-CSR.
+End-to-end demo of `omega server --k8s-attest`: the TokenReview-based Kubernetes attestor accepts a real ServiceAccount projected token, rejects a wrong-audience token, and issues an X.509-SVID whose SPIFFE ID comes from the validated `(namespace, serviceaccount)` pair, not from the CSR.
 
-`make demo` does six things:
+`make demo`:
 
 1. boots a one-node `kind` cluster (default name `omega-k8s-attest`);
 2. creates a namespace and ServiceAccount and mints two projected
-   tokens via `kubectl create token --audience` — one for the
+   tokens via `kubectl create token --audience`, one for the
    audience omega expects, one for a different audience;
 3. starts `omega server` out-of-cluster against the kind kubeconfig
    with `--k8s-attest --kubeconfig=... --k8s-token-audience=omega
@@ -26,12 +21,7 @@ CSR.
    `HTTP 401` (the TokenReview rejection path that omega audits as
    `attest.k8s decision=deny`).
 
-The deployment shape — control-plane omega out-of-cluster, workloads
-in the cluster — collapses to one host for the demo but mirrors a
-realistic production layout. The same flags work unchanged against a
-real cluster: point `--kubeconfig` at the workload cluster's
-kubeconfig (or omit it and rely on the in-cluster ServiceAccount
-config when omega runs as a pod).
+The demo runs omega outside the cluster and the workloads inside it, on one host. The same flags work unchanged against a real cluster: point `--kubeconfig` at the workload cluster's kubeconfig, or omit it and rely on the in-cluster ServiceAccount config when omega runs as a pod.
 
 ## Run
 
@@ -52,7 +42,7 @@ iterations (faster for repeated runs).
 ## Requirements
 
 - `kind` (any recent release)
-- `kubectl` (1.24 or later — the demo uses `kubectl create token`)
+- `kubectl` (1.24 or later; the demo uses `kubectl create token`)
 - `omega` on `$PATH` (the parent `Makefile` builds and exports it
   for CI; locally, run `make build` once at the repo root)
 - `openssl`, `curl`, `python3`

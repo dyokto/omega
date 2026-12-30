@@ -1,7 +1,6 @@
 # Omega Kubernetes Operator (OmegaDomain)
 
-This example walks through using the Omega operator to declaratively
-manage Omega domains as Kubernetes custom resources. Apply an
+This example manages Omega domains as Kubernetes custom resources. Apply an
 `OmegaDomain` manifest and the reconciler ensures the domain exists on
 the configured Omega control plane.
 
@@ -33,15 +32,12 @@ status.conditions[Ready] = True
 ```
 
 CR deletion does **not** delete the domain on the control plane.
-Domain destruction is an explicit operator action via
-`omega domain delete`, not something a `kubectl delete` should do
-silently.
+To delete a domain, run `omega domain delete`.
 
 ## End-to-end on kind
 
 The flow below runs the operator out-of-cluster (point at any kubeconfig)
-and the Omega control plane on the host. This is the fastest dev loop;
-in-cluster Helm packaging follows the same wiring.
+and the Omega control plane on the host.
 
 ```bash
 # 1. Bring up a kind cluster.

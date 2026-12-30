@@ -7,9 +7,8 @@ a Kubernetes Secret without writing CSR-handling glue.
 
 The Issuer is implemented on top of
 [cert-manager/issuer-lib](https://github.com/cert-manager/issuer-lib)
-so the cert-manager API surface (CertificateRequest approval, retry
-budget, status conditions, Kubernetes events) is identical to any
-in-tree issuer.
+so CertificateRequest approval, the retry budget, status conditions and
+Kubernetes events work as they do for any in-tree issuer.
 
 ## Wire diagram
 
@@ -99,13 +98,13 @@ kubectl get secret web-tls -o jsonpath='{.data.tls\.crt}' | base64 -d \
 The example uses a host-bound Omega control plane and an out-of-cluster
 operator. Production deployments add three things:
 
-- **In-cluster Omega server** behind a Service. Replace `clusterissuer.yaml`'s
+- An in-cluster Omega server behind a Service. Replace `clusterissuer.yaml`'s
   URL with `http://omega-server.omega-system.svc:8080`.
-- **mTLS to the control plane.** A planned follow-up will mount a
+- mTLS to the control plane. A planned follow-up will mount a
   workload SVID into the operator pod and verify the server cert
   against the trust bundle. Until then, restrict `/v1/svid` to a
   private NetworkPolicy.
-- **One Issuer per tenant namespace.** `OmegaIssuer` (Namespaced)
+- One Issuer per tenant namespace. `OmegaIssuer` (Namespaced)
   scopes signing rights to a single namespace; `OmegaClusterIssuer`
   is for shared platforms where every namespace is allowed to ask for
   identities under the same trust domain.

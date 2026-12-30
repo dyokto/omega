@@ -1,22 +1,8 @@
 # examples/spire-upstream
 
-End-to-end demo of the `spire-upstream` identity source: omega consumes
-SPIFFE identities minted by an upstream trust domain (SPIRE / Istio)
-instead of issuing its own, serving only the authorization and audit
-layer over upstream-issued SVIDs. It covers the three ADRs that build
-that path — [0007](../../docs/adr/0007-pluggable-identity-source.md)
-(non-issuing source),
-[0008](../../docs/adr/0008-upstream-jwt-svid-validation.md) (consume the
-upstream JWKS), and
-[0009](../../docs/adr/0009-upstream-trust-material-reload.md) (reload on
-SIGHUP).
+End-to-end demo of the `spire-upstream` identity source: omega consumes SPIFFE identities minted by an upstream trust domain (SPIRE / Istio) instead of issuing its own, and serves only the authorization and audit layer over them. It covers three ADRs: [0007](../../docs/adr/0007-pluggable-identity-source.md) (non-issuing source), [0008](../../docs/adr/0008-upstream-jwt-svid-validation.md) (consume the upstream JWKS), and [0009](../../docs/adr/0009-upstream-trust-material-reload.md) (reload on SIGHUP).
 
-The regression this guards is silent and time-delayed. Upstream SPIRE
-rotates its CA and JWT signing key on its own schedule; a control plane
-that read the bundle once at boot keeps serving anchors that no longer
-cover freshly-issued upstream SVIDs. Nothing fails at boot or in a
-health check, and agents cache whatever the control plane hands them, so
-the staleness fans out across the deployment instead of self-correcting.
+Upstream SPIRE rotates its CA and JWT signing key on its own schedule. A control plane that read the bundle once at boot would keep serving anchors that no longer cover freshly-issued upstream SVIDs. Nothing would fail at boot or in a health check, and agents would cache the stale anchors. The demo checks that omega picks up the rotation.
 
 `make demo`:
 
@@ -29,7 +15,7 @@ the staleness fans out across the deployment instead of self-correcting.
    `/v1/jwt/bundle` carries the upstream `kid`, and `spiffe_sequence`
    is `1`;
 3. asserts `POST /v1/svid`, `/v1/svid/jwt`, and `/v1/token/exchange` all
-   return **501** — this source runs no CA;
+   return **501**, because this source runs no CA;
 4. corrupts the bundle file and sends `SIGHUP`, asserting omega **keeps
    serving generation `a`** and does not advance the sequence;
 5. rotates both files to generation `b`, sends `SIGHUP`, and asserts the
@@ -81,24 +67,13 @@ make down
 
 ## Why a throwaway omega stands in for SPIRE
 
-The demo needs an upstream that emits a SPIFFE trust bundle and an EC
-P-256 JWKS, twice, with different key material each time. A built-in
-`omega server` on a temp data dir produces exactly that and keeps the
-example dependency-free — omega only ever *consumes* this material, so
-what generated it is immaterial. Against a real SPIRE the operator
-points the two flags at the upstream's bundle and JWKS instead.
+The demo needs an upstream that emits a SPIFFE trust bundle and an EC P-256 JWKS, twice, with different key material each time. A built-in `omega server` on a temp data dir produces that without adding a dependency. Against a real SPIRE, point the two flags at the upstream's bundle and JWKS instead.
 
-## What this demo is not
+## What this demo does not cover
 
-It is not a SPIRE interop certificate. It proves omega's consuming side
-behaves — non-issuing, JWKS-serving, rotation-following, fail-closed —
-against material shaped like an upstream's. Wiring to a live SPIRE is a
-deployment concern; the flags are the same either way.
+It does not test interop with SPIRE; [examples/spire-interop](../spire-interop/) does that. It checks only how omega consumes material shaped like an upstream's.
 
-Reload on this transport is deliberately operator-driven: omega does not
-watch the files, because the signal is where the operator asserts a swap
-— often of two files — is complete, and watching would race a
-half-applied rotation.
+On this transport the operator triggers the reload. Omega does not watch the files, because a swap often involves two of them and watching would race a half-applied rotation. The signal says that the swap is complete.
 
 Omega can instead follow the upstream's SPIFFE Workload API socket, where
 a rotation needs no operator at all; see

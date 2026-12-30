@@ -1,15 +1,13 @@
 # examples/ca-vault-pki
 
-End-to-end demo of `omega server --ca-backend=vault-pki`: prove
-that omega delegates X.509-SVID signing to an upstream Vault PKI
-mount instead of self-signing with a local CA.
+End-to-end demo of `omega server --ca-backend=vault-pki`: omega delegates X.509-SVID signing to an upstream Vault PKI mount instead of self-signing with a local CA.
 
-`make demo` does six things:
+`make demo`:
 
 1. boots a small `cmd/mock-vault` Go binary that stands up its own
-   ECDSA Root CA and serves the two endpoints omega actually
-   calls — `GET /v1/<mount>/ca_chain` and
-   `POST /v1/<mount>/sign/<role>` — gated by a configurable
+   ECDSA Root CA and serves the two endpoints omega
+   calls (`GET /v1/<mount>/ca_chain` and
+   `POST /v1/<mount>/sign/<role>`), gated by a configurable
    `X-Vault-Token` header;
 2. boots `omega server` with the Vault PKI flags pointing at the
    mock (`--ca-backend=vault-pki --ca-vault-pki-addr=...
@@ -25,12 +23,7 @@ mount instead of self-signing with a local CA.
    accidental fall-back to the local self-signed default would
    fail the demo.
 
-The mock is intentionally tiny — no `/v1/auth/*`, no
-`/v1/sys/mounts`, no policy engine. A real deployment replaces the
-mock with a Vault dev or production server by pointing
-`--ca-vault-pki-addr` at it. The token surface stays the same
-(`--ca-vault-pki-token`, `--ca-vault-pki-token-file`, or the
-`OMEGA_VAULT_PKI_TOKEN` environment variable).
+The mock has no `/v1/auth/*`, `/v1/sys/mounts` or policy engine. A real deployment points `--ca-vault-pki-addr` at a Vault server and passes the token the same way (`--ca-vault-pki-token`, `--ca-vault-pki-token-file`, or the `OMEGA_VAULT_PKI_TOKEN` environment variable).
 
 ## Run
 
