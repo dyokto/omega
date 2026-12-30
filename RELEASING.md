@@ -100,9 +100,9 @@ the bootstrap orphan commit.
 - A per-platform SPDX SBOM is attached to each architecture's
   manifest as a cosign attestation. The SBOM hangs off the per-arch
   manifest, not the index, so resolve that digest first and verify it
-  directly — `cosign verify-attestation` has no `--platform` flag:
+  directly; `cosign verify-attestation` has no `--platform` flag:
 
-  There is one SBOM per architecture, so this runs **twice** — once
+  There is one SBOM per architecture, so this runs **twice**, once
   per digest. Verifying only one arch leaves the other unchecked:
 
   ```text
@@ -156,9 +156,9 @@ the bootstrap orphan commit.
 
   Without `crane`, the index digest is the `Docker-Content-Digest`
   header on a HEAD of the manifest, requested with the index media
-  type. The `Accept` header is required, not decorative: without it
-  GHCR answers `404 MANIFEST_UNKNOWN` — *"OCI index found, but Accept
-  header does not support OCI indexes"* — which looks like a missing
+  type. The `Accept` header is required. Without it
+  GHCR answers `404 MANIFEST_UNKNOWN` (*"OCI index found, but Accept
+  header does not support OCI indexes"*), which looks like a missing
   image rather than a malformed request:
 
   ```text

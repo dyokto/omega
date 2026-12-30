@@ -7,7 +7,7 @@ attributes for downstream dedupe and integrity verification.
 
 `make demo` walks the full path:
 
-1. boots `cmd/otlp-sink` — a minimal `POST /v1/logs` handler that
+1. boots `cmd/otlp-sink`, a minimal `POST /v1/logs` handler that
    decodes the `ExportLogsServiceRequest` protobuf and appends one
    JSONL line per `LogRecord` to a file;
 2. boots `omega server` with `--audit-otlp-endpoint 127.0.0.1:<port>

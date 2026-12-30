@@ -1,6 +1,6 @@
 # OpenID AuthZEN 1.0 conformance
 
-omega is positioned as an **AuthZEN 1.0 PDP**. This page is the honest section-by-section conformance audit against the [OpenID AuthZEN Authorization API 1.0 Final Specification](https://openid.net/specs/authorization-api-1_0-final.html) (approved 2026-01-12), so reviewers and integrators can answer "exactly which parts of AuthZEN does omega implement today" without reading the source.
+omega is an AuthZEN 1.0 PDP. This page lists, section by section, how it conforms to the [OpenID AuthZEN Authorization API 1.0 Final Specification](https://openid.net/specs/authorization-api-1_0-final.html) (approved 2026-01-12).
 
 Status legend:
 
@@ -96,12 +96,35 @@ Section numbers below are the Final Specification's own. Earlier revisions of th
 
 ## Deviations worth reading before integrating
 
-- **Search needs an enumerable search space, and omega's is the Cedar entity store.** The spec leaves candidate enumeration to the PDP and says nothing about what to do when the search space cannot be resolved; earlier revisions of this page claimed §5.3.2 required an error there, which is not in the Final text. Cedar has no global directory, so omega offers two ways to name the space: an explicit candidate list (an omega extension, always available), or `--authzen-search-entity-store`, which resolves the spec's pattern shape against the entities declared in `--policy-dir/entities.json`. The flag is off by default because turning it on makes `entities.json` the definition of who exists: an identity it does not declare is invisible to enumeration, and that is a claim an operator should make deliberately.
-- **Enumerating a type the store does not declare is a 400, not an empty `results`.** The spec permits an empty result set, but "this PDP has never heard of type `user`" and "you may act on none of them" are different answers, and a PEP cannot tell them apart from `[]`.
-- **A page is a window of the search space, not of the matches.** Candidates are evaluated only inside the requested window, which is what bounds PDP work and audit rows per request. The consequence is that a page MAY come back with fewer results than its `limit`, or with none at all, while later pages still hold results, which is exactly the loop `next_token` is specified to drive. It also means `total` cannot be reported honestly (the number of matches across all pages is unknown until they have all been evaluated), so omega omits it rather than emitting the size of the search space under a key the spec defines as the number of matching results.
-- **Response `context` keeps a top-level `reasons` beside it.** `reasons` is not a key the spec defines, but omega emitted it before `context` existed and existing PEPs read it, so it stays, with the same list as `context.reasons`. §5.5 lets a PEP reject an allow whose `context` it does not understand; a strict PEP integrating with omega should treat `reasons` and `errors` as informational. A policy that fails to evaluate never widens access: Cedar on its own skips it, which would let a matching `permit` stand beside an erroring `forbid`, so omega denies when any `forbid` errors and names it in `reasons`. A `permit` that errors simply grants nothing.
-- **A request id is echoed as sent but not always stored as sent.** §10.1.3 calls the id an arbitrary string, so every value is echoed and decided on. The audit chain and the span get the id itself (`request_id`, `authzen.request_id`) only when it is 1 to 128 bytes of letters, digits and `-._~:/+=@;`, which covers UUIDs, ULIDs, base64 and the common proxy formats. Any other id is stored as its hex SHA-256 (`request_id_sha256`, `authzen.request_id_sha256`), so a caller-chosen string that is oversized or unsafe in logs never reaches them; hash the PEP's copy of the id to find its rows.
+### Search space
+
+Search needs an enumerable search space, and omega's is the Cedar entity store. The spec leaves candidate enumeration to the PDP and says nothing about what to do when the search space cannot be resolved; earlier revisions of this page claimed §5.3.2 required an error there, which is not in the Final text. Cedar has no global directory, so omega offers two ways to name the space:
+
+- an explicit candidate list (an omega extension, always available)
+- `--authzen-search-entity-store`, which resolves the spec's pattern shape against the entities declared in `--policy-dir/entities.json`
+
+The flag is off by default because turning it on makes `entities.json` the definition of who exists: enumeration cannot see an identity it does not declare.
+
+### Undeclared types
+
+Enumerating a type the store does not declare is a 400, not an empty `results`. The spec permits an empty result set, but "this PDP has never heard of type `user`" and "you may act on none of them" are different answers, and a PEP cannot tell them apart from `[]`.
+
+### Pages
+
+A page is a window of the search space, not of the matches. Candidates are evaluated only inside the requested window, which is what bounds PDP work and audit rows per request. So a page MAY come back with fewer results than its `limit`, or with none at all, while later pages still hold results. Keep following `next_token` until it is empty.
+
+omega also omits `total`. The spec defines it as the number of matching results, which is unknown until every page has been evaluated.
+
+### Top-level `reasons`
+
+The response keeps a top-level `reasons` beside `context`. `reasons` is not a key the spec defines, but omega emitted it before `context` existed and existing PEPs read it, so it stays, with the same list as `context.reasons`. §5.5 lets a PEP reject an allow whose `context` it does not understand; a strict PEP integrating with omega should treat `reasons` and `errors` as informational.
+
+A policy that fails to evaluate never widens access: Cedar on its own skips it, which would let a matching `permit` stand beside an erroring `forbid`, so omega denies when any `forbid` errors and names it in `reasons`. A `permit` that errors grants nothing.
+
+### Request ids
+
+A request id is echoed as sent but not always stored as sent. §10.1.3 calls the id an arbitrary string, so every value is echoed and decided on. The audit chain and the span get the id itself (`request_id`, `authzen.request_id`) only when it is 1 to 128 bytes of letters, digits and `-._~:/+=@;`, which covers UUIDs, ULIDs, base64 and the common proxy formats. Any other id is stored as its hex SHA-256 (`request_id_sha256`, `authzen.request_id_sha256`), so a caller-chosen string that is oversized or unsafe in logs never reaches them; hash the PEP's copy of the id to find its rows.
 
 ## How this page is maintained
 
-This page is updated whenever a change touches an AuthZEN-facing surface. Reviewers ask for an update in the same PR for any change that adds or modifies a `/access/v1/...` endpoint, or that flips a row from `partial` to `implemented`. Claims about what the spec requires are checked against the spec text itself rather than from memory: the audit that produced the current revision found two that were not in it. The companion page for SPIFFE is at [conformance-spiffe.md](conformance-spiffe.md).
+This page is updated whenever a change touches an AuthZEN-facing surface. Reviewers ask for an update in the same PR for any change that adds or modifies a `/access/v1/...` endpoint, or that flips a row from `partial` to `implemented`. Check claims about what the spec requires against the spec text. The companion page for SPIFFE is at [conformance-spiffe.md](conformance-spiffe.md).
