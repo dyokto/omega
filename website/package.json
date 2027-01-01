@@ -14,9 +14,9 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.4",
-    "@fontsource-variable/schibsted-grotesk": "6.0.0",
-    "@fontsource/commit-mono": "6.0.0",
-    "astro": "7.5.3",
+    "@fontsource-variable/schibsted-grotesk": "6.0.1",
+    "@fontsource/commit-mono": "6.0.1",
+    "astro": "7.5.4",
     "sharp": "0.35.6"
   },
   "overrides": {
