@@ -22,12 +22,12 @@ export default {
     'Omega issues or consumes SPIFFE identities (X.509-SVID and JWT-SVID), evaluates AuthZEN 1.0 requests about them with Cedar policies, and records every decision in a hash-chained audit log. Services, people and AI agents go through the same policies and the same log. One binary runs the control plane, the node agent, the Kubernetes operator and the CLI.',
   facts: ['Go', 'one binary', 'SPIFFE', 'AuthZEN 1.0', 'Cedar', 'Apache-2.0'],
   status: {
-    label: 'Pre-alpha (v0.19.1).',
+    label: 'Pre-alpha (v0.20.0).',
     text: 'Do not use it in production. APIs, storage formats and on-disk layouts can change in any minor release; the changelog lists breaking changes under "Changed".',
   },
   primaryDoc: { slug: 'policies', label: 'Policies' },
   verify:
-    'Each release image is signed keylessly with cosign and carries SLSA build provenance and a per-architecture SPDX SBOM; the Helm chart is signed with cosign. Releases after v0.19.1 also attach signed binaries.',
+    'Each release image is signed keylessly with cosign and carries SLSA build provenance and a per-architecture SPDX SBOM; the Helm chart is signed with cosign. Releases since v0.20.0 also attach signed binaries.',
   pages: [
     { src: 'docs/quickstart.md', slug: 'quickstart' },
     { src: 'README.md', slug: 'overview', title: 'Overview' },

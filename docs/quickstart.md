@@ -19,10 +19,10 @@ export PATH="$PWD/bin:$PATH"
 
 ### Release archive
 
-Starts with the release after v0.19.1; v0.19.1 and earlier have no archives to download. From then on, each [release](https://github.com/dyokto/omega/releases) has `omega-<version>-<os>-<arch>.tar.gz` for Linux and macOS (`linux` or `darwin`, `amd64` or `arm64`), with the binary and the example policy the steps below load. Set `version`, `os` and `arch` for your machine:
+Each [release](https://github.com/dyokto/omega/releases) since v0.20.0 has `omega-<version>-<os>-<arch>.tar.gz` for Linux and macOS (`linux` or `darwin`, `amd64` or `arm64`), with the binary and the example policy the steps below load. Set `version`, `os` and `arch` for your machine:
 
 ```sh
-version=X.Y.Z os=linux arch=amd64
+version=0.20.0 os=linux arch=amd64
 mkdir omega && cd omega
 curl -fsSL "https://github.com/dyokto/omega/releases/download/v$version/omega-$version-$os-$arch.tar.gz" | tar -xz
 export PATH="$PWD:$PATH"
@@ -35,7 +35,7 @@ export PATH="$PWD:$PATH"
 Up to v0.15.2 the module path was `github.com/kanywst/omega`. The steps below also need a clone of the repository for the example policy.
 
 ```sh
-go install github.com/dyokto/omega/cmd/omega@v0.19.1
+go install github.com/dyokto/omega/cmd/omega@v0.20.0
 git clone https://github.com/dyokto/omega
 cd omega
 ```
@@ -49,7 +49,7 @@ git clone https://github.com/dyokto/omega
 cd omega
 docker run --rm -p 127.0.0.1:8080:8080 \
   -v "$PWD/examples/local-pdp/policies:/policies:ro" \
-  ghcr.io/dyokto/omega:0.19.1 \
+  ghcr.io/dyokto/omega:0.20.0 \
   server --http-addr 0.0.0.0:8080 --data-dir /tmp/omega --policy-dir /policies
 ```
 
@@ -70,7 +70,7 @@ Installs the control plane as a StatefulSet and the node agent as a DaemonSet. [
 ```sh
 helm repo add omega https://dyokto.github.io/omega/
 helm repo update
-helm install omega omega/omega --version 0.19.1 --set server.trustDomain=example.com
+helm install omega omega/omega --version 0.20.0 --set server.trustDomain=example.com
 ```
 
 <!-- /tabs -->
@@ -79,7 +79,7 @@ Check the binary is on your `PATH`. A release or `make build` prints the version
 
 ```console
 $ omega --version
-omega version v0.19.1
+omega version v0.20.0
 ```
 
 ## Start the control plane
@@ -175,34 +175,34 @@ The container image, its signature and its SLSA build provenance:
 
 <!-- test: skip -->
 ```console
-$ cosign verify ghcr.io/dyokto/omega:0.19.1 \
+$ cosign verify ghcr.io/dyokto/omega:0.20.0 \
     --certificate-identity-regexp '^https://github\.com/dyokto/omega/\.github/workflows/ci\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 ...
-Verification for ghcr.io/dyokto/omega:0.19.1 --
+Verification for ghcr.io/dyokto/omega:0.20.0 --
 The following checks were performed on each of these signatures:
   - The cosign claims were validated
   - Existence of the claims in the transparency log was verified offline
   - The code-signing certificate was verified using trusted certificate authority certificates
-$ gh attestation verify oci://ghcr.io/dyokto/omega:0.19.1 --bundle-from-oci --repo dyokto/omega
+$ gh attestation verify oci://ghcr.io/dyokto/omega:0.20.0 --bundle-from-oci --repo dyokto/omega
 ```
 
-The Helm chart, with the sigstore bundle attached to the `omega-0.19.1` release:
+The Helm chart, with the sigstore bundle attached to the `omega-0.20.0` release:
 
 <!-- test: skip -->
 ```console
-$ gh release download omega-0.19.1 -R dyokto/omega
-$ cosign verify-blob --bundle omega-0.19.1.tgz.sigstore.json \
+$ gh release download omega-0.20.0 -R dyokto/omega
+$ cosign verify-blob --bundle omega-0.20.0.tgz.sigstore.json \
     --certificate-identity-regexp '^https://github\.com/dyokto/omega/\.github/workflows/ci\.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    omega-0.19.1.tgz
+    omega-0.20.0.tgz
 Verified OK
 ```
 
-The release archives, starting with the release after v0.19.1. The signature covers the checksum file, which covers the archives; each archive also has an SPDX SBOM next to it:
+The release archives, since v0.20.0. The signature covers the checksum file, which covers the archives; each archive also has an SPDX SBOM next to it:
 
 ```sh
-version=X.Y.Z
+version=0.20.0
 gh release download "v$version" -R dyokto/omega
 cosign verify-blob --bundle "omega-$version-checksums.txt.sigstore.json" \
   --certificate-identity "https://github.com/dyokto/omega/.github/workflows/release.yml@refs/tags/v$version" \
