@@ -27,7 +27,7 @@ export default {
   },
   primaryDoc: { slug: 'policies', label: 'Policies' },
   verify:
-    'Each release image is signed keylessly with cosign and carries SLSA build provenance and a per-architecture SPDX SBOM; the Helm chart is signed with cosign.',
+    'Each release image is signed keylessly with cosign and carries SLSA build provenance and a per-architecture SPDX SBOM; the Helm chart is signed with cosign. Releases after v0.19.1 also attach signed binaries.',
   pages: [
     { src: 'docs/quickstart.md', slug: 'quickstart' },
     { src: 'README.md', slug: 'overview', title: 'Overview' },

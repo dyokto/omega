@@ -84,7 +84,7 @@ Locally, `golangci-lint run` works if your toolchain matches `go.mod`.
 
 ## Releases
 
-Tagged `v*` pushes (e.g. `v0.0.2`) trigger:
+Tagged `v*` pushes (e.g. `v0.0.2`) trigger `release.yml`, which creates the `vX.Y.Z` GitHub release and attaches the binaries with goreleaser (`.goreleaser.yml`), and two jobs in `ci.yml`:
 
 1. `image` job builds and pushes the multi-arch container to `ghcr.io/dyokto/omega:<tag>`.
 2. `chart-release` job (gated on `test` + `helm` passing) packages `charts/omega`, appends to `index.yaml`, and pushes both to the `gh-pages` branch via `helm/chart-releaser-action`.

@@ -8,6 +8,10 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+### Added
+
+- **Release binaries.** Starting with the next release, each `vX.Y.Z` GitHub release has archives of `omega` for Linux and macOS (amd64 and arm64), an SPDX SBOM per archive, a checksum file signed keylessly with cosign, and SLSA build provenance. v0.19.1 and earlier have none. [docs/quickstart.md](docs/quickstart.md#verify-a-release) has the install and verification commands. ([#357](https://github.com/dyokto/omega/issues/357))
+
 ## [0.19.1] - 2026-12-27
 
 Three security fixes: token exchange no longer gives scope to a delegated token granted without one, a SCIM deactivation with a schema-qualified path takes effect, and signing keys an identity provider withdrew stop verifying tokens. A token exchange chain that starts from a JWT-SVID must now set its `scope` in the first exchange. 0.19.0 does not contain these fixes.

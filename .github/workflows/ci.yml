@@ -59,6 +59,38 @@ jobs:
       - name: cross-compile (linux/darwin x amd64/arm64)
         run: make cross
 
+  release-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      # The archives release.yml attaches, without the SBOMs, the signature
+      # and the upload.
+      - name: build the release archives
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --skip=publish,sign,sbom
+      - name: check the linux/amd64 archive
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c omega-*-checksums.txt)
+          mkdir "$RUNNER_TEMP/omega"
+          tar -xzf dist/omega-*-linux-amd64.tar.gz -C "$RUNNER_TEMP/omega"
+          cd "$RUNNER_TEMP/omega"
+          test -f LICENSE -a -f NOTICE -a -f examples/local-pdp/policies/media.cedar
+          got="$(./omega --version)"
+          echo "$got"
+          [[ "$got" == "omega version v"[0-9]* ]]
+      - name: check the release notes of the chart's version
+        run: scripts/release-notes.sh "v$(awk '/^version:/{print $2; exit}' charts/omega/Chart.yaml)" > /dev/null
+
   demo:
     runs-on: ubuntu-latest
     steps:
@@ -541,6 +573,8 @@ jobs:
       - uses: helm/chart-releaser-action@92c6b97fa9f664492a2592e0d1d80bc6bf378957 # v1.9.0
         with:
           charts_dir: charts
+          # "Latest" is the vX.Y.Z release, which release.yml publishes.
+          mark_as_latest: false
         env:
           CR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
