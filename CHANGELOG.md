@@ -8,9 +8,16 @@ changes (see [SECURITY.md](SECURITY.md)).
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-03
+
 ### Added
 
-- **Release binaries.** Starting with the next release, each `vX.Y.Z` GitHub release has archives of `omega` for Linux and macOS (amd64 and arm64), an SPDX SBOM per archive, a checksum file signed keylessly with cosign, and SLSA build provenance. v0.19.1 and earlier have none. [docs/quickstart.md](docs/quickstart.md#verify-a-release) has the install and verification commands. ([#357](https://github.com/dyokto/omega/issues/357))
+- **Release binaries.** Each `vX.Y.Z` GitHub release has archives of `omega` for Linux and macOS (amd64 and arm64), an SPDX SBOM per archive, a checksum file signed keylessly with cosign, and SLSA build provenance. v0.19.1 and earlier have none. [docs/quickstart.md](docs/quickstart.md#verify-a-release) has the install and verification commands. ([#357](https://github.com/dyokto/omega/issues/357))
+
+### Fixed
+
+- **`omega --version` printed `dev` in the container image.** The published images were built without the version. ([#334](https://github.com/dyokto/omega/pull/334))
+- **`--azure-msi-attest` said nothing when the daily refresh of a tenant's Entra discovery documents failed.** It still uses the last ones, and now logs a warning with the tenant and the error. ([#332](https://github.com/dyokto/omega/pull/332))
 
 ## [0.19.1] - 2026-12-27
 
@@ -1168,7 +1175,8 @@ and the Kubernetes operator.
   example demos, helm lint, kind-based operator smoke test,
   govulncheck, gosec, markdownlint.
 
-[Unreleased]: https://github.com/dyokto/omega/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/dyokto/omega/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/dyokto/omega/compare/v0.19.1...v0.20.0
 [0.19.1]: https://github.com/dyokto/omega/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/dyokto/omega/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/dyokto/omega/compare/v0.17.1...v0.18.0
