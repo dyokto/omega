@@ -37,7 +37,9 @@ curl -sS -X POST http://127.0.0.1:8080/access/v1/evaluation \
 
 Stop the server with `kill %1`. Without `--require-auth`, as here, anyone who can reach the port can get an SVID for any identity.
 
-The [quick start](docs/quickstart.md) explains each step, issues an X.509-SVID, and covers the container image, Docker Compose, the Helm chart and how to verify a release. Docs site: <https://dyokto.github.io/omega/>.
+Starting with the release after v0.19.1, each [release](https://github.com/dyokto/omega/releases) also has signed archives of the binary for Linux and macOS (amd64 and arm64), so Go is not needed.
+
+The [quick start](docs/quickstart.md) explains each step, issues an X.509-SVID, and covers the release archives, the container image, Docker Compose, the Helm chart and how to verify a release. Docs site: <https://dyokto.github.io/omega/>.
 
 ## What it does
 

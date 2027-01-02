@@ -1,0 +1,64 @@
+version: 2
+
+project_name: omega
+
+# chart-releaser tags the same commits omega-X.Y.Z, which is not semver here.
+git:
+  ignore_tags:
+    - omega-*
+
+builds:
+  - id: omega
+    binary: omega
+    main: ./cmd/omega
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # With the v, like the container image and `make build` on a tag.
+    ldflags:
+      - -s -w
+      - -X github.com/dyokto/omega/internal/version.Version=v{{ .Version }}
+
+archives:
+  - formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      # The policy the quick start loads.
+      - examples/local-pdp/policies/*.cedar
+
+checksum:
+  name_template: "{{ .ProjectName }}-{{ .Version }}-checksums.txt"
+
+# A draft first. release.yml publishes it once everything is attached and
+# attested, so the repository can turn on immutable releases.
+release:
+  name_template: "Omega {{ .Tag }}"
+  draft: true
+  use_existing_draft: true
+  prerelease: auto
+
+sboms:
+  - artifacts: archive
+
+# cosign 3.x writes a single Sigstore bundle instead of .sig + .pem.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - "sign-blob"
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true

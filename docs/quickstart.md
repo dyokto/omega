@@ -1,6 +1,6 @@
 # Quick start
 
-Run the Omega control plane on your machine, ask its AuthZEN 1.0 endpoint whether a workload may read a document and get "no", create the domain the policy refers to, ask again and get "yes", then issue an X.509-SVID for that workload. You need Go 1.27.5 or later (or Docker) and `curl`; no cloud account or Kubernetes cluster. The server runs with its development defaults: a self-signed CA, SQLite, and no authentication on the API. That is for trying it out only; [SECURITY.md](../SECURITY.md) says what pre-alpha means.
+Run the Omega control plane on your machine, ask its AuthZEN 1.0 endpoint whether a workload may read a document and get "no", create the domain the policy refers to, ask again and get "yes", then issue an X.509-SVID for that workload. You need `curl` and Go 1.27.5 or later, or Docker; no cloud account or Kubernetes cluster. The server runs with its development defaults: a self-signed CA, SQLite, and no authentication on the API. That is for trying it out only; [SECURITY.md](../SECURITY.md) says what pre-alpha means.
 
 ## Install
 
@@ -16,6 +16,19 @@ cd omega
 make build
 export PATH="$PWD/bin:$PATH"
 ```
+
+### Release archive
+
+Starts with the release after v0.19.1; v0.19.1 and earlier have no archives to download. From then on, each [release](https://github.com/dyokto/omega/releases) has `omega-<version>-<os>-<arch>.tar.gz` for Linux and macOS (`linux` or `darwin`, `amd64` or `arm64`), with the binary and the example policy the steps below load. Set `version`, `os` and `arch` for your machine:
+
+```sh
+version=X.Y.Z os=linux arch=amd64
+mkdir omega && cd omega
+curl -fsSL "https://github.com/dyokto/omega/releases/download/v$version/omega-$version-$os-$arch.tar.gz" | tar -xz
+export PATH="$PWD:$PATH"
+```
+
+[Verify a release](#verify-a-release) checks the signature and the provenance of the archive.
 
 ### Go
 
@@ -156,7 +169,7 @@ The SVID is valid for 30 minutes. In a real deployment a workload does not call 
 
 ## Verify a release
 
-Releases are signed by `https://github.com/dyokto/omega/.github/workflows/ci.yml`. Releases up to v0.15.2 were built as `kanywst/omega`: use that path in the image name and the identity, and add `--new-bundle-format=false` for their image signature.
+The container image and the Helm chart are signed by `https://github.com/dyokto/omega/.github/workflows/ci.yml`, and the release archives by `release.yml` in the same directory. Releases up to v0.15.2 were built as `kanywst/omega`: use that path in the image name and the identity, and add `--new-bundle-format=false` for their image signature.
 
 The container image, its signature and its SLSA build provenance:
 
@@ -184,6 +197,19 @@ $ cosign verify-blob --bundle omega-0.19.1.tgz.sigstore.json \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     omega-0.19.1.tgz
 Verified OK
+```
+
+The release archives, starting with the release after v0.19.1. The signature covers the checksum file, which covers the archives; each archive also has an SPDX SBOM next to it:
+
+```sh
+version=X.Y.Z
+gh release download "v$version" -R dyokto/omega
+cosign verify-blob --bundle "omega-$version-checksums.txt.sigstore.json" \
+  --certificate-identity "https://github.com/dyokto/omega/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "omega-$version-checksums.txt"
+shasum -a 256 -c "omega-$version-checksums.txt"
+gh attestation verify "omega-$version-linux-amd64.tar.gz" -R dyokto/omega
 ```
 
 [RELEASING.md](../RELEASING.md) also verifies the per-architecture SPDX SBOM attestations.

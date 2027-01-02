@@ -37,7 +37,8 @@ needed.
    locally.
 4. `charts/omega/Chart.yaml` `version` and `appVersion` are bumped to
    the new version (chart-releaser uses `version` as the source of
-   truth).
+   truth), in the same pull request as the changelog heading: CI checks
+   that the changelog has a section for the chart's version.
 5. README quickstart still works against the new image tag.
 
 ## Cutting the release
@@ -48,7 +49,16 @@ git tag -a vX.Y.Z -m "Omega vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The `vX.Y.Z` tag triggers two jobs in
+The `vX.Y.Z` tag triggers
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which
+runs the tests, creates the `vX.Y.Z` GitHub release as a draft with the
+tag's `CHANGELOG.md` section as its notes, attaches the binaries (see
+[`.goreleaser.yml`](.goreleaser.yml)), and publishes it. Do not create
+that release by hand. If the run fails after the draft was created,
+delete the draft (not the tag) before running it again, because assets
+already in it are not overwritten.
+
+It also triggers two jobs in
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 1. `image`: builds linux/amd64 + linux/arm64, pushes to
@@ -179,8 +189,10 @@ the bootstrap orphan commit.
   these attestations, so an empty referrers list is not evidence that
   provenance is missing either.
 
-- A draft GitHub Release with the relevant `CHANGELOG.md` excerpt is
-  prepared and reviewed by another maintainer before publishing.
+- The `vX.Y.Z` GitHub release is published, marked "Latest", and has
+  four archives, an SBOM for each, the checksum file and its sigstore
+  bundle. Verify them with the commands in
+  [docs/quickstart.md](docs/quickstart.md#verify-a-release).
 
 ## Hotfix process
 
