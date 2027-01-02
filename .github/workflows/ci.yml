@@ -75,7 +75,8 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           distribution: goreleaser
-          version: "~> v2"
+          # Exact, like golangci-lint below; keep it equal to release.yml.
+          version: v2.20.7
           args: release --snapshot --clean --skip=publish,sign,sbom
       - name: check the linux/amd64 archive
         run: |

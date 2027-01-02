@@ -37,7 +37,8 @@ needed.
    locally.
 4. `charts/omega/Chart.yaml` `version` and `appVersion` are bumped to
    the new version (chart-releaser uses `version` as the source of
-   truth).
+   truth), in the same pull request as the changelog heading: CI checks
+   that the changelog has a section for the chart's version.
 5. README quickstart still works against the new image tag.
 
 ## Cutting the release
